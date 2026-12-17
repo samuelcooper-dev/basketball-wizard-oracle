@@ -132,4 +132,8 @@ Record each as you go, with the date.
 Resume rule: every bullet states what you built and its measured impact. Do not write a bullet until the number exists. Do not claim neural networks unless the MLP is trained and evaluated.
 
 ## Status
-Not started.
+Last updated 2026-12-17. Full detail in STATUS.md.
+
+- **Phase 0: partly done.** Scaffold, shadcn init, 8bitcn install, Playwright and Chrome DevTools MCPs, and the data source check are done. The Cloudflare Pages deploy is **blocked**: no Cloudflare credentials are available. `deploy.yml` and `wrangler.toml` are ready and skip with a warning until `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` exist as GitHub secrets. No live URL exists.
+- **Phase 1: done.** ESPN-only pipeline, committed cache, append-only ledger, nightly workflow (verified in Actions). The models shipped are baselines (Elo for games, season average for player lines), not trained ML. LightGBM is Phase 4.
+- **Phase 2: not started.**
