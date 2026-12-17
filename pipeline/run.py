@@ -1,10 +1,12 @@
 """Nightly pipeline. Usage:
 
-    python -m pipeline.run                 # ingest, grade, predict, write public/data/*
-    python -m pipeline.run --backtest      # rebuild public/data/ledger.backfilled.json (manual, not nightly)
+    python -m pipeline.run                 # ingest, grade, predict with all three models, write public/data/*
+    python -m pipeline.run --backtest      # rebuild the backfilled ledger and the learning curve (manual, not nightly)
+    python -m pipeline.run --migrate-v1    # one-shot: convert schema 1 files to schema 2 (no-op when already done)
 
-Order matters: grade yesterday's stored predictions BEFORE writing new ones, and never rewrite
-a prediction that already exists. Predictions are only made for games that have not tipped off.
+Order matters: grade stored predictions BEFORE writing new ones, and never rewrite a prediction that
+already exists. Predictions are only made for games that have not tipped off. A model that is missing
+from a stored prediction for a game that has not tipped off yet can be added; nothing is replaced.
 """
 
 from __future__ import annotations
@@ -19,13 +21,14 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import espn, ingest, ledger, predict
+from . import aggregates, backtest, espn, grading, ingest, ledger, predict
+from . import models as M
 
 log = logging.getLogger("pipeline.run")
 ET = ZoneInfo("America/New_York")
 DATA = ledger.DATA
 PRED_DIR = DATA / "predictions"
-BACKTEST_START = "2026-10-01"  # first date of the walk-forward backtest window (2026-27 season)
+PRED_SCHEMA = 2
 
 
 def now_utc() -> datetime:
@@ -89,42 +92,110 @@ def out_players(game_id: str) -> set[int]:
     return out
 
 
+# ---------------------------------------------------------------- prediction files
+
 def load_prediction_files() -> dict[str, list[dict[str, Any]]]:
+    """{date: [records]} in schema 2. Schema 1 records are wrapped as baseline-only on the way in."""
     files = {}
     for p in sorted(PRED_DIR.glob("*.json")):
-        files[p.stem] = json.loads(p.read_text())["games"]
+        files[p.stem] = [predict.migrate_record_v1(r) if "game_model" in r else r for r in json.loads(p.read_text())["games"]]
     return files
 
 
-def write_accuracy() -> dict[str, Any]:
-    live = ledger.load(ledger.LIVE_FILE)
-    back = ledger.load(ledger.BACKFILL_FILE)
-    acc = {
-        "generated_at": now_utc().isoformat(),
-        "note": "Computed from the ledger files only. 'live' rows were made before tipoff by the nightly run. "
-                "'backfilled' rows are a walk-forward backtest and are never mixed into the live record.",
-        "live": ledger.accuracy_section(live),
-        "backfilled": ledger.accuracy_section(back),
-    }
+def save_prediction_file(d: str, records: list[dict[str, Any]]) -> None:
+    write_json(PRED_DIR / f"{d}.json", {"schema": PRED_SCHEMA, "date": d, "games": records})
+
+
+# ---------------------------------------------------------------- outputs
+
+def write_entities(teams: Any, players: Any, games: list[dict[str, Any]]) -> None:
+    """Names live here once, so the ledger and aggregates can stay id only."""
+    ts: dict[int, dict[str, Any]] = {}
+    for r in teams.itertuples(index=False):
+        ts[int(r.home_id)] = {"abbr": r.home_abbr}
+        ts[int(r.away_id)] = {"abbr": r.away_abbr}
+    for g in games:
+        for side in ("home", "away"):
+            t = g[side]
+            ts[t["id"]] = {"abbr": t["abbr"], "name": t["name"], "logo": t["logo"]}
+    names = players.drop_duplicates("player_id", keep="last").set_index("player_id")["name"]
+    write_json(DATA / "entities.json", {"teams": {str(k): v for k, v in ts.items()},
+                                        "players": {str(int(k)): v for k, v in names.items()}})
+
+
+def write_outputs() -> dict[str, Any]:
+    """accuracy.json (per model, own rows) and versus.json (all models, common rows), from the ledger only."""
+    cfg = grading.load_tolerances()
+    vcfg = backtest.CONFIG
+    rows = {o: ledger.load(o) for o in ledger.ORIGINS}
+    stamp = now_utc().isoformat()
+    note = ("Computed from the ledger files only. 'live' rows were made before tipoff by the nightly run. "
+            "'backfilled' rows are a walk-forward backtest and are never mixed into the live record. "
+            "Wins and losses are computed from config/tolerances.json at build time.")
+    acc = {"generated_at": stamp, "note": note, "tolerances": cfg, **{o: aggregates.accuracy(rows[o], cfg) for o in ledger.ORIGINS}}
     write_json(DATA / "accuracy.json", acc)
-    return acc
+    ver = {"generated_at": stamp, "note": note, "min_graded_for_claim": vcfg["min_graded_for_claim"],
+           "models": {m: {"game_version": M.VERSIONS[m][0], "player_version": M.VERSIONS[m][1]} for m in M.MODEL_IDS},
+           **{o: aggregates.versus(rows[o], vcfg["min_graded_for_claim"], vcfg["rolling_days"]) for o in ledger.ORIGINS}}
+    write_json(DATA / "versus.json", ver)
+    ledger.write_index()
+    return {"accuracy": acc, "versus": ver}
 
 
-def run_backtest(since: str) -> None:
+# ---------------------------------------------------------------- one-shot migration
+
+def migrate_v1() -> None:
+    old = DATA / "ledger.backfilled.json"
+    if not old.exists():
+        log.info("no schema 1 ledger found; nothing to migrate")
+    else:
+        teams, _ = ingest.load_cache()
+        blob = json.loads(old.read_text())
+        if blob.get("columns") != ledger.V1_COLUMNS:
+            raise ValueError("unexpected schema 1 column layout")
+        rows = ledger.migrate_v1_rows(blob["rows"], teams)
+        ledger.replace_origin("backfilled", rows)
+        old.unlink()
+        log.info("migrated %d backfilled rows to schema 2 shards", len(rows))
+    for d, recs in load_prediction_files().items():
+        save_prediction_file(d, recs)
+    ledger.write_index()
+
+
+# ---------------------------------------------------------------- backtest
+
+def run_backtest(since: str, with_curve: bool) -> None:
+    t0 = time.perf_counter()
     teams, players = ingest.load_cache()
-    rows = predict.backtest_rows(teams, players, since)
-    ledger.save(ledger.BACKFILL_FILE, rows, {"origin": "backfilled", "window_from": since,
-                                             "generated_at": now_utc().isoformat()})
-    acc = write_accuracy()
-    log.info("backtest rows: %d (%s -> %s)", len(rows), acc["backfilled"]["from"], acc["backfilled"]["to"])
+    f = predict.build_frames(teams, players)
+    refit = backtest.CONFIG["refit_days"]
+    wf = backtest.walk_forward(f, since, refit)
+    rows = backtest.ledger_rows(f, wf)
+    ledger.replace_origin("backfilled", rows)
+    walk_s = time.perf_counter() - t0
+    info: dict[str, Any] = {"generated_at": now_utc().isoformat(), "window_from": since, "refit_days": refit,
+                            "rows": len(rows), "walk_forward_seconds": round(walk_s, 1),
+                            "fit_seconds": {n: wf[n]["fit_seconds"] for n in M.MODEL_IDS},
+                            "versions": {n: list(M.VERSIONS[n]) for n in M.MODEL_IDS}}
+    if with_curve:
+        v = backtest.CONFIG["learning_curve"]
+        lc = backtest.learning_curve(f, v["test_from"], v["test_to"], v["sizes_in_months"])
+        write_json(DATA / "learning_curve.json", {"generated_at": now_utc().isoformat(), **lc})
+        info["learning_curve_seconds"] = round(time.perf_counter() - t0 - walk_s, 1)
+    write_json(DATA / "backtest.json", info)
+    write_outputs()
+    log.info("backtest done in %.0fs: %s", time.perf_counter() - t0, info)
 
+
+# ---------------------------------------------------------------- nightly
 
 def run_nightly() -> int:
     t0 = time.perf_counter()
     started = now_utc()
     today = started.astimezone(ET).date()
     errors: list[str] = []
-    meta: dict[str, Any] = {"started_at": started.isoformat(), "source": "ESPN site API (unofficial)"}
+    meta: dict[str, Any] = {"started_at": started.isoformat(), "source": "ESPN site API (unofficial)",
+                            "models": {n: list(M.VERSIONS[n]) for n in M.MODEL_IDS}}
 
     # 1. ingest final games (re-scan the last few days to pick up late stat corrections and missed games)
     teams, _ = ingest.load_cache()
@@ -145,33 +216,47 @@ def run_nightly() -> int:
             write_json(DATA / "schedule.json", {"generated_at": started.isoformat(), "today_et": today.isoformat(), "games": games, "partial": True})
     meta["schedule_ok"] = sched_ok
 
-    # 3. grade stored predictions whose games are now final (append only, live origin)
+    # 3. grade stored predictions whose games are now final (append only, live origin, every model)
     stored = load_prediction_files()
     all_records = [g for gs in stored.values() for g in gs]
     graded = predict.rows_from_records(all_records, teams, players, origin="live")
-    added = ledger.append_only(ledger.LIVE_FILE, graded, {"origin": "live"})
+    added = ledger.append_only("live", graded)
     meta["graded_rows_added"] = added
     log.info("ledger: %d new live rows", added)
 
-    # 4. predict games that have not tipped off, only if no prediction exists yet
-    have = {g["game_id"] for g in all_records}
+    # 4. predict games that have not tipped off. New games get all models. A stored game that lacks a model
+    #    (for example a schema 1 baseline-only record) gets the missing models added, never replaced.
+    now_key = started.strftime("%Y-%m-%dT%H:%MZ")
     horizon = {today.isoformat(), (today + timedelta(days=1)).isoformat()}
-    upcoming = [g for g in games if g["state"] == "pre" and g["date"] in horizon and g["id"] not in have
-                and g["tipoff_utc"] > started.strftime("%Y-%m-%dT%H:%MZ") and g["season_type"] in ingest.KEEP_SEASON_TYPES]
-    new_records: list[dict[str, Any]] = []
-    if upcoming:
-        outs = {g["id"]: out_players(g["id"]) for g in upcoming}
-        new_records = predict.upcoming_records(teams, players, upcoming, outs, now_utc().isoformat())
-        for d in sorted({r["date"] for r in new_records}):
-            path = PRED_DIR / f"{d}.json"
-            existing = json.loads(path.read_text())["games"] if path.exists() else []
-            merged = existing + [r for r in new_records if r["date"] == d]
-            write_json(path, {"date": d, "games": merged})
-    meta["predictions_made"] = {"games": len(new_records), "player_lines": sum(len(r["players"]) * 3 for r in new_records)}
+    open_games = [g for g in games if g["state"] == "pre" and g["date"] in horizon and g["tipoff_utc"] > now_key
+                  and g["season_type"] in ingest.KEEP_SEASON_TYPES]
+    have = {r["game_id"]: r for r in all_records}
+    need = [g for g in open_games if g["id"] not in have or set(M.MODEL_IDS) - set(have[g["id"]]["models"])]
+    made = 0
+    added_models = 0
+    t_pred = time.perf_counter()
+    if need:
+        outs = {g["id"]: out_players(g["id"]) for g in need}
+        fresh = predict.upcoming_records(teams, players, need, outs, now_utc().isoformat(), today.isoformat())
+        by_date: dict[str, list[dict[str, Any]]] = {}
+        for rec in fresh:
+            if rec["game_id"] in have:
+                added_models += len(predict.merge_missing_models(have[rec["game_id"]], rec))
+            else:
+                by_date.setdefault(rec["date"], []).append(rec)
+                made += 1
+        for d, new in by_date.items():
+            stored.setdefault(d, []).extend(new)
+        for d in sorted(set(by_date) | {have[r["game_id"]]["date"] for r in fresh if r["game_id"] in have}):
+            save_prediction_file(d, stored[d])
+    meta["predict_seconds"] = round(time.perf_counter() - t_pred, 1)
+    meta["predictions_made"] = {"games": made, "models_added_to_stored": added_models,
+                                "player_lines": sum(len(r["players"]) * 3 for r in (fresh if need else []))}
 
-    # 5. aggregates, straight from the ledger files
-    acc = write_accuracy()
-    meta["live_record"] = acc["live"]["games"]["record"]
+    # 5. aggregates and names, straight from the ledger files
+    write_entities(teams, players, games)
+    out = write_outputs()
+    meta["live_rows"] = out["accuracy"]["live"]["rows"]
 
     meta["runtime_s"] = round(time.perf_counter() - t0, 1)
     meta["finished_at"] = now_utc().isoformat()
@@ -185,10 +270,15 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     ap = argparse.ArgumentParser()
     ap.add_argument("--backtest", action="store_true")
-    ap.add_argument("--since", default=BACKTEST_START)
+    ap.add_argument("--no-curve", action="store_true", help="with --backtest: skip the learning curve")
+    ap.add_argument("--migrate-v1", action="store_true")
+    ap.add_argument("--since", default=backtest.CONFIG["backtest_start"])
     args = ap.parse_args()
+    if args.migrate_v1:
+        migrate_v1()
+        return 0
     if args.backtest:
-        run_backtest(args.since)
+        run_backtest(args.since, not args.no_curve)
         return 0
     return run_nightly()
 

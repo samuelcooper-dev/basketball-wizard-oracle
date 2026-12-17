@@ -67,9 +67,28 @@ No always-on server. Everything is static files plus one stateless Worker.
 2. Features: rolling form (3, 5, 10), minutes trend, opponent defense rating and pace, home or away, rest days, back to back, usage, injuries if a free source exists.
 3. Models: LightGBM per stat (points, rebounds, assists) plus team win probability and margin. Then a small PyTorch MLP on the same features, compared head to head and shown on the Oracle's Record page. Gradient boosting usually wins on tabular data. Showing both honestly is the point.
 4. Backtest walk forward by date. No leakage: features only from games before the prediction date. Save the backtest as the first rows of the ledger, marked `backfilled`, and never mix those into the live record.
-5. Win or loss rule: a stat prediction is a **win** if the actual lands within tolerance of the prediction. Put tolerances in `config/tolerances.json` (suggested start: points 20%, rebounds 25%, assists 25%, with an absolute floor of 2 so low numbers are not impossible). Game predictions: win if the picked side wins. Show the record by stat, by team, and by confidence band.
+5. Win or loss rule: tolerance is applied at display time, never stored in the ledger. `config/tolerances.json` supports two modes per stat: `"interval"` (win if the actual falls inside the model's 80 percent prediction interval, so the record doubles as a calibration test) and `"percent"` (win if within X percent of the prediction, with an absolute floor so low numbers are not impossible). The headline record uses `"interval"`. The percent record is shown as secondary. Game picks: win if the picked side wins. Show the record by stat, by team, and by confidence band.
 6. Awards: ranking model trained on past award voting shares from historical stats (MVP, Most Improved, Sixth Man). Output a score and probability for the top 10, refreshed nightly.
 7. Lineups: net rating per five-man unit from play-by-play with minutes filters. Show best and worst with sample size.
+
+## Model vs model (Phase 1.5)
+Three contenders predict every game and every player line on identical inputs:
+1. Baseline: season average (players), Elo (games).
+2. Statistical model: calibrated logistic regression (games); players predicted as minutes times per-minute rate with a Poisson or negative binomial regression and shrinkage toward the league average for low-minute players.
+3. Neural network: small PyTorch MLP on the same features, outputting a mean and a spread.
+
+Fairness rules:
+- Same features, same training cutoff, same prediction timestamp for every model.
+- Ledger rows carry model and model_version, one row per model per prediction. Store raw prediction, interval, and actual.
+- Retrain all models nightly with the same cutoff. Never score a prediction with a model trained after the game date.
+
+The Versus page (inside Oracle's Record) reads JSON for:
+- Cumulative and rolling 14 day record per model, per stat.
+- Error vs baseline over time (skill score), one line per model.
+- Calibration chart per model.
+- A "who is ahead" summary with sample size. No winner claims under 100 graded predictions.
+- Learning curve: error on a fixed test set vs training size, per model.
+If the neural network never beats the statistical model, report that honestly.
 
 ## Live predictions
 - **Live win probability**: logistic model on score margin, time remaining, possession if available, and the pre-game probability. Update on each poll. Chart it as a line.
@@ -97,6 +116,7 @@ No always-on server. Everything is static files plus one stateless Worker.
 |---|---|---|
 | 0 | Repo, scaffold, shadcn init, MCPs, 8bitcn check, source check, deploy hello world | Live URL exists, `/mcp` shows playwright, shadcn, chrome-devtools connected |
 | 1 | Pipeline: schedule, box scores, features, baseline predictions, ledger | `ledger.json` fills nightly in Actions |
+| 1.5 | Statistical model, MLP challenger, ledger redesign, Versus data | Backtest numbers for all three contenders in STATUS.md |
 | 2 | App shell, theme, start screen with audio, Tonight page | Friends can open the link and see tonight |
 | 3 | Worker plus The Arena with live scores and play-by-play | A real live game updates on screen |
 | 4 | LightGBM models, Oracle's Record, live projections | Models beat baseline on backtest, shown on the page |
@@ -125,6 +145,9 @@ Record each as you go, with the date.
 - Model MAE vs the season average baseline, per stat, on the walk forward backtest.
 - Live ledger record after N days (wins, losses, rate).
 - LightGBM vs MLP result.
+- MAE (players), Brier and calibration (games) for baseline, statistical model, and MLP.
+- Learning curve results: error on a fixed test set vs training size, per model.
+- Who is ahead and by how much, with sample size.
 - Live update latency (Worker cache hit rate, time from event to screen).
 - Pipeline runtime and rows processed per night.
 - Lighthouse performance and accessibility scores on mobile.
@@ -136,4 +159,5 @@ Last updated 2026-12-17. Full detail in STATUS.md.
 
 - **Phase 0: partly done.** Scaffold, shadcn init, 8bitcn install, Playwright and Chrome DevTools MCPs, and the data source check are done. The Cloudflare Pages deploy is **blocked**: no Cloudflare credentials are available. `deploy.yml` and `wrangler.toml` are ready and skip with a warning until `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` exist as GitHub secrets. No live URL exists.
 - **Phase 1: done.** ESPN-only pipeline, committed cache, append-only ledger, nightly workflow (verified in Actions). The models shipped are baselines (Elo for games, season average for player lines), not trained ML. LightGBM is Phase 4.
+- **Phase 1.5: done, merged locally, not pushed.** Ledger schema 2 (one row per model per prediction, sharded by month), display-time grading in Python and TypeScript, a statistical model and a PyTorch MLP scored against the Elo baseline in a walk-forward backtest (2026-10-20 to 2026-12-16, 396 games). Result: no model clearly beats Elo on games (Brier 0.2344 / 0.2271 / 0.2282, within noise), and the MLP does not beat the statistical model on games. The MLP leads on rebound and assist MAE. The 0.7 to 0.9 overconfidence is reduced, not fixed. Nightly runtime 22 s locally. The CI run on Python 3.12 is unverified until pushed.
 - **Phase 2: not started.**

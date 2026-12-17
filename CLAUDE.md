@@ -11,6 +11,10 @@ Read SPEC.md for the full plan. This file holds the rules that apply to every ta
 - **No copyrighted game or music assets.** Music must be royalty free, with the license recorded in `public/audio/LICENSES.md`.
 - **No secrets in the repo.** Supabase anon key only in client code. Anything else goes in GitHub or Cloudflare secrets.
 - **Stay inside this repo folder.** Do not read, edit, or delete anything outside it.
+- **Model labels are earned.** Call something a neural network only after the MLP is trained, backtested, and scored. The site always shows the statistical model and the MLP side by side.
+- **The ledger stores raw predictions, intervals, and actuals.** Win or loss is computed at display time from `config/tolerances.json`. Never bake a tolerance into stored history.
+- **Never read or use credential files outside this repo** (wrangler config, gh tokens, SSH keys, browser profiles). Deploys use the GitHub Actions secrets only.
+- **Local Python:** if 3.14 breaks LightGBM or PyTorch, pin 3.12 with uv. CI stays on 3.12.
 
 ## Stack
 - Frontend: Vite, React, TypeScript (strict), Tailwind, shadcn/ui with the 8bitcn registry, Motion for animation.
@@ -23,7 +27,7 @@ Read SPEC.md for the full plan. This file holds the rules that apply to every ta
 - **Components come from the shadcn MCP.** Install with `pnpm dlx shadcn@latest add @8bitcn/<component>` or the standard shadcn registry. Do not hand build buttons, cards, dialogs, tabs, tables, or inputs.
 - **No hand written global CSS** beyond one file, `src/styles/tokens.css`, that defines the theme as CSS variables mapped to shadcn's variable names. Change the look by changing tokens, not by overriding components.
 - Layout with Tailwind utilities only. No inline style blocks except for dynamic values like chart colors.
-- Brand assets: only `public/brand/wizard.png` (wizard dunk logo) and `public/brand/battle-banner.png` (start screen background). Nothing else comes from the old project.
+- Brand assets: only `public/brand/wizard.png` (wizard dunk logo) and `public/brand/battle-banner.webp` (start screen background; the original PNG lives in `assets-src/`, which is not served). Nothing else comes from the old project.
 - Palette tokens: bg `#0a0a0f`, panel `#12101c`, purple `#6B3FE0`, purple dark `#3E1F8C`, purple light `#9878F8`, gold `#F5B82E`, cyan `#3CE6FC`, success `#4CDB6E`, danger `#FF3B5C`, text `#EDEBFF`, dim text `#8C86B8`.
 - Fonts: the pixel font shipped by 8bitcn for headings and big numbers only. Dense tables and long text use a readable font (Inter or JetBrains Mono). Pixel fonts are unreadable in tables.
 - Naming map, use everywhere: Predictions = Prophecies. Accuracy ledger = Oracle's Record. Live games = The Arena. Players = Heroes. Awards = Trials. MVP = The Crown. Friends vs model = The Duel. Leaderboard = The Guild.
