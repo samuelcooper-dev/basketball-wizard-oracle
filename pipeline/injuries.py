@@ -234,3 +234,21 @@ def game_states(log_df: pd.DataFrame, snaps: pd.DataFrame, games: pd.DataFrame, 
                 if st != "available" and tid in (r.home_id, r.away_id):
                     out.append({"game_id": r.game_id, "player_id": pid, "team_id": tid, "status": st, "code": code(st), "asof": asof})
     return pd.DataFrame(out, columns=cols)
+
+
+def live_states(log_df: pd.DataFrame, snaps: pd.DataFrame, upcoming: list[dict[str, Any]], lock_at: str) -> pd.DataFrame:
+    """The same shape as game_states, for the games a lock run is about to freeze. The lock time is the real
+    clock time of the run, and only rows with fetched_at <= lock_at are read."""
+    cols = ["game_id", "player_id", "team_id", "status", "code", "asof"]
+    src = active_source(snaps, lock_at) if len(snaps) else None
+    if src is None:
+        return pd.DataFrame(columns=cols)
+    st = state_at(log_df[log_df["source"] == src], lock_at)
+    asof = snaps[(snaps["source"] == src) & (snaps["fetched_at"] <= lock_at)]["fetched_at"].max()
+    rows = []
+    for g in upcoming:
+        mine = st[st["team_id"].isin([g["home"]["id"], g["away"]["id"]])]
+        for r in mine.itertuples(index=False):
+            rows.append({"game_id": str(g["id"]), "player_id": int(r.player_id), "team_id": int(r.team_id),
+                         "status": r.status, "code": code(r.status), "asof": asof})
+    return pd.DataFrame(rows, columns=cols)

@@ -6,7 +6,9 @@ backtest measures exactly what ships. Every model reads the same rows and the sa
 Prediction store (public/data/predictions/{date}.json, schema 2), one record per game:
   models  {model: {game_version, player_version, made_at, trained_through, n_train_games, n_train_players}}
   game    {model: {home_win_prob, pred_margin}}
-  players [{player_id, name, team_id, min_l10, p: {model: {pts: [pred, low, high], reb: [...], ast: [...]}}}]
+  players [{player_id, name, team_id, min_l10, inj, p: {model: {pts: [pred, low, high], reb: [...], ast: [...]}}}]
+  lock_at the real time the lock run froze the record (null for records made before Phase 1.6)
+  inj_out_share {home, away}: the injury input the models saw. players[].inj is the player's own status or null.
 Stored predictions are never rewritten. A model that is missing from a game that has not tipped off yet
 can be added later. Nothing is ever replaced.
 """
@@ -46,8 +48,11 @@ def prepare(teams: pd.DataFrame, players: pd.DataFrame) -> tuple[pd.DataFrame, p
 
 
 def build_frames(teams: pd.DataFrame, players: pd.DataFrame, upcoming: list[dict[str, Any]] | None = None,
-                 out_ids: dict[str, set[int]] | None = None) -> Frames:
-    """Feature frames for every final game, plus placeholder rows for upcoming games if given."""
+                 out_ids: dict[str, set[int]] | None = None, inj: pd.DataFrame | None = None) -> Frames:
+    """Feature frames for every final game, plus placeholder rows for upcoming games if given.
+
+    inj is the point-in-time injury state per game (game_id, player_id, team_id, status, code, asof), already cut at
+    each game's lock. Without it every injury feature is 0."""
     teams, players = prepare(teams, players)
     elo_df, state = elo_mod.walk_forward(teams)
     elo_diff = elo_df.set_index("game_id")["elo_diff"]
@@ -83,8 +88,9 @@ def build_frames(teams: pd.DataFrame, players: pd.DataFrame, upcoming: list[dict
         elo_diff = pd.concat([elo_diff, pd.Series(diffs)])
 
     long = design.team_long(teams, players)
-    gd = design.game_design(teams, long, elo_diff)
-    el = design.player_sets(design.player_design(players, long))
+    share = design.team_out_share(players, long, inj)
+    gd = design.game_design(teams, long, elo_diff, share)
+    el = design.player_sets(design.player_design(players, long, inj, share))
     return Frames(teams, players, gd, el, state)
 
 
@@ -97,19 +103,22 @@ def training_sets(f: Frames, before: str, since: str | None = None) -> tuple[pd.
     return g, p
 
 
-def fit_all(f: Frames, before: str, since: str | None = None, names: list[str] | None = None) -> dict[str, Any]:
+def fit_all(f: Frames, before: str, since: str | None = None, names: list[str] | None = None,
+            injury: bool = True) -> dict[str, Any]:
     g, p = training_sets(f, before, since)
-    return {n: M.make(n).fit(g, p) for n in (names or M.MODEL_IDS)}
+    return {n: M.make(n, injury=injury).fit(g, p) for n in (names or M.MODEL_IDS)}
 
 
 # ------------------------------------------------------------------ live
 
 def upcoming_records(teams: pd.DataFrame, players: pd.DataFrame, upcoming: list[dict[str, Any]],
-                     out_ids: dict[str, set[int]], made_at: str, today: str) -> list[dict[str, Any]]:
+                     out_ids: dict[str, set[int]], made_at: str, today: str, inj: pd.DataFrame | None = None,
+                     lock_at: str | None = None) -> list[dict[str, Any]]:
     """Prediction records, all three models, for games that have not started.
 
-    Models are trained on every final game before today, so no model has seen the game date or later."""
-    f = build_frames(teams, players, upcoming, out_ids)
+    Models are trained on every final game before today, so no model has seen the game date or later.
+    inj holds the injury state for every game the models train on and for the upcoming ones, cut at each lock."""
+    f = build_frames(teams, players, upcoming, out_ids, inj)
     g_tr, p_tr = training_sets(f, today)
     fitted = {n: M.make(n).fit(g_tr, p_tr) for n in M.MODEL_IDS}
     trained_through = str(g_tr["date"].max()) if len(g_tr) else None
@@ -122,6 +131,7 @@ def upcoming_records(teams: pd.DataFrame, players: pd.DataFrame, upcoming: list[
                 "trained_through": trained_through, "n_train_games": int(len(g_tr)), "n_train_players": int(len(p_tr))}
             for n in M.MODEL_IDS}
 
+    share = f.gd.set_index("game_id")[["out_share_home", "out_share_away"]]
     by_game: dict[str, list[int]] = {}
     for pos, gid in enumerate(pq["game_id"].to_numpy()):
         by_game.setdefault(gid, []).append(pos)
@@ -138,10 +148,13 @@ def upcoming_records(teams: pd.DataFrame, players: pd.DataFrame, upcoming: list[
             r = pq.iloc[pos]
             plist.append({"player_id": int(r["player_id"]), "name": r["name"], "team_id": int(r["team_id"]),
                           "min_l10": round(float(r["min_l10"]), 1),
+                          "inj": r["inj_status"] if isinstance(r["inj_status"], str) else None,
                           "p": {n: {s: [round(float(pp[n][s].at[pos, c]), 2) for c in ("pred", "low", "high")] for s in STATS}
                                 for n in M.MODEL_IDS}})
         out.append({"game_id": gid, "date": g["date"], "tipoff_utc": g["tipoff_utc"], "home": g["home"], "away": g["away"],
-                    "models": meta, "game": game, "players": plist})
+                    "models": meta, "game": game, "players": plist, "lock_at": lock_at,
+                    "inj_out_share": {"home": round(float(share.at[gid, "out_share_home"]), 3),
+                                      "away": round(float(share.at[gid, "out_share_away"]), 3)}})
     return out
 
 
@@ -176,7 +189,10 @@ def migrate_record_v1(rec: dict[str, Any]) -> dict[str, Any]:
 
 def rows_from_records(records: list[dict[str, Any]], teams: pd.DataFrame, players: pd.DataFrame,
                       origin: str = "live", skip_games: set[str] | None = None) -> list[list[Any]]:
-    """Raw ledger rows for stored predictions whose games are now final. Games not yet final are skipped."""
+    """Raw ledger rows for stored predictions whose games are now final. Games not yet final are skipped.
+
+    A player with 0 minutes, or no box score line, becomes a "dnp" row with a null actual. A player who played
+    limited minutes is "played" and keeps his stat line."""
     final = teams.set_index("game_id")
     actual = players.set_index(["game_id", "player_id"])
     rows: list[list[Any]] = []
@@ -186,18 +202,25 @@ def rows_from_records(records: list[dict[str, Any]], teams: pd.DataFrame, player
             continue
         t = final.loc[gid]
         hid, aid = rec["home"]["id"], rec["away"]["id"]
+        lock_at = rec.get("lock_at")
+        share = rec.get("inj_out_share") or {}
         for n, meta in rec["models"].items():
             gp = rec["game"][n]
             rows.append(ledger.game_row(rec["date"], gid, hid, aid, n, meta["game_version"], gp["home_win_prob"], gp["pred_margin"],
-                                        int(t.home_score), int(t.away_score), origin, meta["made_at"]))
+                                        int(t.home_score), int(t.away_score), origin, meta["made_at"], lock_at))
         for p in rec["players"]:
             key = (gid, p["player_id"])
-            played = key in actual.index and actual.loc[key, "dnp"] == 0 and actual.loc[key, "min"] > 0
+            in_box = key in actual.index and actual.loc[key, "dnp"] == 0
+            minutes = float(actual.loc[key, "min"]) if in_box else None
             opp = aid if p["team_id"] == hid else hid
+            side_share = share.get("home" if p["team_id"] == hid else "away")
             for n, byst in p["p"].items():
                 meta = rec["models"][n]
                 for s in STATS:
                     pred, low, high = byst[s]
+                    act = float(actual.loc[key, s]) if in_box and minutes and minutes > 0 else None
                     rows.append(ledger.player_row(rec["date"], gid, p["team_id"], opp, p["player_id"], s, n, meta["player_version"],
-                                                  pred, low, high, float(actual.loc[key, s]) if played else None, origin, meta["made_at"]))
+                                                  pred, low, high, act, origin, meta["made_at"],
+                                                  status=ledger.player_status(minutes, act), lock_at=lock_at,
+                                                  inj_status=p.get("inj"), inj_out_share=side_share))
     return rows

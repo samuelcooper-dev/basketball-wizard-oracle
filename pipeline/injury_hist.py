@@ -151,6 +151,25 @@ def hist_game_states(hist: pd.DataFrame) -> pd.DataFrame:
     return out[["game_id", "player_id", "team_id", "status", "code", "asof"]].reset_index(drop=True)
 
 
+def combined_states(games: pd.DataFrame, log_df: pd.DataFrame, snaps: pd.DataFrame,
+                    hist: pd.DataFrame | None = None, hist_games: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Per-game injury state at the nominal lock for every game in `games` (game_id, tipoff_utc, home_id, away_id).
+
+    A (game, team) with an official report before its lock takes the report. Otherwise it takes the ESPN log at the
+    lock, if the log was running then. The two sources are never blended inside one (game, team)."""
+    hist = load_hist() if hist is None else hist
+    hist_games = load_hist_games() if hist_games is None else hist_games
+    h = hist_game_states(hist)
+    have = set(zip(hist_games["game_id"].astype(str), hist_games["team_id"].astype(int)))
+    e = injuries.game_states(log_df, snaps, games)
+    if len(e):
+        e = e[[(g, int(t)) not in have for g, t in zip(e["game_id"].astype(str), e["team_id"])]]
+    ids = set(games["game_id"].astype(str))
+    h = h[h["game_id"].isin(ids)]
+    out = pd.concat([h, e.assign(game_id=e["game_id"].astype(str))], ignore_index=True)
+    return out
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 3 or sys.argv[1] != "--build":
         raise SystemExit("usage: python -m pipeline.injury_hist --build <release csv> [<release csv> ...]")
