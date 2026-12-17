@@ -15,7 +15,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,11 +24,17 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      # CPU wheel of PyTorch (about 200 MB) instead of the default CUDA build (about 2.5 GB)
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
       - run: pip install -r requirements.txt pytest
-      - name: Tests (no leakage, grading rules, append-only ledger)
-        run: python -m pytest tests -q
-      - name: Run pipeline
-        run: python -m pipeline.run
+      - name: Tests (no leakage, grading rules, append-only ledger, model fairness)
+        run: python -m pytest tests -q -W ignore
+      - name: Run pipeline (ingest, grade, retrain and score all three models)
+        run: |
+          start=$(date +%s)
+          python -m pipeline.run
+          echo "pipeline wall time: $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          python -c "import json; m=json.load(open('public/data/meta.json')); print('runtime_s', m['runtime_s'], 'predict_seconds', m['predict_seconds'])" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Commit data
         run: |
           git config user.name "oracle-bot"
