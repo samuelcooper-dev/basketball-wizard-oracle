@@ -20,6 +20,27 @@ All NBA sources here are unofficial and unverified. First task for Claude Code: 
 5. Headshots: `cdn.nba.com/headshots/nba/latest/1040x760/{personId}.png`. Hotlinking an unofficial path, so add a pixel silhouette fallback.
 Decide the source chain from the results, then write it into this file. Credit the data sources in the site footer. Keep the site non-commercial.
 
+### Source check results (2026-12-17, `scripts/check_sources.py`)
+Raw reports: `scripts/source_report.local.json` (Windows, home IP) and `scripts/source_report.actions.json` (GitHub Actions, ubuntu-latest, run 50148266726).
+
+| Source | Local | GitHub Actions | Notes |
+|---|---|---|---|
+| `nba_api` / stats.nba.com `LeagueGameLog` | OK, 4.1s, 2460 rows | **BLOCKED**, read timeout at 20s | Matches the spec warning. Usable only from a local machine. |
+| `cdn.nba.com` liveData scoreboard | **403** | **403** | 403 for every header combination tried (UA variants, Referer, Origin), for historical game ids, and from a real Chromium browser. Blocked at the host, not a header problem. |
+| `cdn.nba.com` staticData `scheduleLeagueV2` | **403** | **403** | Same. |
+| `cdn.nba.com` boxscore / playbyplay | not testable (no game id), 403 on historical id | not tested | Treat as blocked. |
+| ESPN site API scoreboard | OK, 0.9s, CORS `*` | OK, 0.19s | Games, scores, status by date. |
+| ESPN site API summary | OK, 0.9s, CORS `*` | OK, 0.12s | Player box score, play-by-play, injuries. |
+| balldontlie | 401 | 401 | A key is now required even on the free tier. Not used unless a free key is added as a secret. |
+| `cdn.nba.com/headshots/...` | OK, 200 | OK, 200 | Image tags do not need CORS. Keep the pixel silhouette fallback. |
+
+### Decided source chain
+- **Pipeline (Actions): ESPN only.** Schedule, final scores, player box scores and injuries all come from the ESPN site API. It is the only source that works from both machines.
+- **Live (Worker, Phase 3): ESPN summary** (play-by-play and live box score). ESPN sends CORS `*`, so the browser could call it directly as a fallback if the Worker is down. Worker egress still has to be tested in Phase 3.
+- **Not used:** `cdn.nba.com` liveData and staticData, and stats.nba.com in CI. `nba_api` is kept only for its bundled offline static player list, which maps player names to NBA person ids for headshots in Phase 5.
+- **Headshots:** `cdn.nba.com/headshots` with the silhouette fallback. ESPN player ids are not NBA person ids, so Phase 5 must match by name and fall back cleanly.
+- Single id space: everything in `public/data/` is keyed by ESPN ids so schedule, ledger and live data agree.
+
 ## Architecture
 ```
 GitHub Actions (nightly)         Cloudflare Worker (live)        Supabase (free)
