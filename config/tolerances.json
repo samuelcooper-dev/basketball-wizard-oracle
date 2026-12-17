@@ -1,0 +1,6 @@
+{
+  "_comment": "A stat prediction wins if |actual - predicted| <= max(floor, pct * predicted).",
+  "pts": { "pct": 0.20, "floor": 2 },
+  "reb": { "pct": 0.25, "floor": 2 },
+  "ast": { "pct": 0.25, "floor": 2 }
+}
