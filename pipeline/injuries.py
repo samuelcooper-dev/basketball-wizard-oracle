@@ -145,10 +145,15 @@ def diff_rows(rows: list[dict[str, Any]], log_df: pd.DataFrame, fetched_at: str,
 
 
 def record_snapshot(rows: list[dict[str, Any]], fetched_at: str, source: str = "espn",
-                    log_path: Path = LOG_FILE, snap_path: Path = SNAP_FILE) -> dict[str, int]:
-    """Append one snapshot to the delta log. Safe to call repeatedly: an unchanged report adds only a snapshot line."""
+                    log_path: Path = LOG_FILE, snap_path: Path = SNAP_FILE, skip_unchanged: bool = False) -> dict[str, Any]:
+    """Append one snapshot to the delta log. Safe to call repeatedly: an unchanged report adds only a snapshot line.
+
+    skip_unchanged: the half-hourly lock check uses this so that a look that found nothing new writes nothing
+    (the state at any later time is still exact, because the delta log already holds every change we have seen)."""
     log_df = load_log(log_path)
     new = diff_rows(rows, log_df, fetched_at, source)
+    if not new and skip_unchanged:
+        return {"listed": len(rows), "changed": 0, "written": False}
     if new:
         merged = pd.concat([log_df, pd.DataFrame(new, columns=LOG_COLS)], ignore_index=True)
         log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -158,16 +163,16 @@ def record_snapshot(rows: list[dict[str, Any]], fetched_at: str, source: str = "
                       ignore_index=True)
     snap_path.parent.mkdir(parents=True, exist_ok=True)
     snaps.to_csv(snap_path, index=False)
-    return {"listed": len(rows), "changed": len(new)}
+    return {"listed": len(rows), "changed": len(new), "written": True}
 
 
-def snapshot_now(fetched_at: str | None = None) -> dict[str, Any]:
+def snapshot_now(fetched_at: str | None = None, skip_unchanged: bool = False) -> dict[str, Any]:
     """Fetch ESPN injuries and log them. On failure nothing is written and the old log stays the truth."""
     ts = fetched_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     rows, ok = fetch(ts)
     if not ok:
-        return {"ok": False, "fetched_at": ts, "listed": 0, "changed": 0}
-    return {"ok": True, "fetched_at": ts, **record_snapshot(rows, ts)}
+        return {"ok": False, "fetched_at": ts, "listed": 0, "changed": 0, "written": False}
+    return {"ok": True, "fetched_at": ts, **record_snapshot(rows, ts, skip_unchanged=skip_unchanged)}
 
 
 # ------------------------------------------------------------------ point-in-time state per game

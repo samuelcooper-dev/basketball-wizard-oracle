@@ -289,3 +289,50 @@ def test_stored_predictions_turn_zero_minute_players_into_dnp_rows():
     assert pl.loc[10, "inj_status"] == "day-to-day" and pd.isna(pl.loc[9, "inj_status"])
     assert (df["lock_at"] == "2026-12-01T22:31:00Z").all()
     assert pl.loc[9, "inj_out_share"] == 0.25
+
+
+# ------------------------------------------------------------------ lock runs
+
+def test_a_check_that_finds_nothing_new_writes_nothing(tmp_path):
+    lp, sp = tmp_path / "log.csv.gz", tmp_path / "snap.csv"
+    r = [{"fetched_at": "t1", "player_id": 1, "team_id": 9, "status": "out", "source": "espn"}]
+    injuries.record_snapshot(r, "t1", log_path=lp, snap_path=sp, skip_unchanged=True)
+    assert len(injuries.load_snapshots(sp)) == 1                         # the first look changed the log, so it is kept
+    out = injuries.record_snapshot([{**r[0], "fetched_at": "t2"}], "t2", log_path=lp, snap_path=sp, skip_unchanged=True)
+    assert out["written"] is False and len(injuries.load_snapshots(sp)) == 1
+    injuries.record_snapshot([{**r[0], "fetched_at": "t3"}], "t3", log_path=lp, snap_path=sp)   # a lock run always records
+    assert len(injuries.load_snapshots(sp)) == 2
+
+
+def _game(gid, tip, state="pre", season_type=2):
+    return {"id": gid, "tipoff_utc": tip, "state": state, "season_type": season_type}
+
+
+def test_lock_window_picks_games_between_15_and_125_minutes_out_and_never_relocks():
+    from datetime import datetime, timezone
+    from pipeline import run
+    from pipeline import models as M
+    now = datetime(2026, 12, 17, 22, 0, tzinfo=timezone.utc)
+    games = [_game("soon", "2026-12-17T23:30Z"),        # 90 min
+             _game("edge", "2026-12-18T00:05Z"),        # 125 min
+             _game("far", "2026-12-18T00:30Z"),         # 150 min
+             _game("almost", "2026-12-17T22:10Z"),      # 10 min: too late to lock honestly
+             _game("started", "2026-12-17T21:00Z", state="in"),
+             _game("preseason", "2026-12-17T23:30Z", season_type=1),
+             _game("done", "2026-12-17T23:30Z"), _game("partial", "2026-12-17T23:45Z")]
+    have = {"done": {"models": {n: {} for n in M.MODEL_IDS}}, "partial": {"models": {M.BASELINE: {}}}}
+    due = [g["id"] for g in run.lock_due(games, have, now)]
+    assert due == ["soon", "edge", "partial"]            # a stored game missing a model is still due, a complete one is not
+
+
+def test_storing_a_lock_never_replaces_a_stored_prediction(tmp_path, monkeypatch):
+    from pipeline import run
+    monkeypatch.setattr(run, "PRED_DIR", tmp_path)
+    old = {"game_id": "g1", "date": "2026-12-17", "models": {"baseline": {}}, "game": {"baseline": {"home_win_prob": 0.6}},
+           "players": [], "lock_at": None}
+    new = {"game_id": "g1", "date": "2026-12-17", "models": {"baseline": {}, "mlp": {}},
+           "game": {"baseline": {"home_win_prob": 0.1}, "mlp": {"home_win_prob": 0.7}}, "players": [], "lock_at": "later"}
+    stored = {"2026-12-17": [old]}
+    made, added = run.store_fresh(stored, {"g1": old}, [new])
+    assert (made, added) == (0, 1)
+    assert old["game"]["baseline"]["home_win_prob"] == 0.6 and old["lock_at"] is None and "mlp" in old["game"]
