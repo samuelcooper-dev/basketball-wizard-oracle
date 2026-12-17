@@ -1,0 +1,1 @@
+{"generated_at":"2026-12-17T21:28:14+00:00","window_from":"2026-10-01","refit_days":1,"rows":59517,"walk_forward_seconds":234.2,"fit_seconds":{"baseline":0.0,"statistical":12.7,"mlp":213.3},"versions":{"baseline":["elo_v1","season_avg_v2"],"statistical":["logit_v1","poisson_nb_v1"],"mlp":["mlp_v1","mlp_v1"]},"learning_curve_seconds":18.7}
