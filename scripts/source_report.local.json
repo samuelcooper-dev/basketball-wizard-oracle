@@ -1,0 +1,112 @@
+{
+  "label": "local-windows",
+  "checked_at": "2026-12-17T20:12:05+00:00",
+  "python": "3.14.2",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "results": [
+    {
+      "rows": 2460,
+      "fields": [
+        "SEASON_ID",
+        "TEAM_ID",
+        "TEAM_ABBREVIATION",
+        "TEAM_NAME",
+        "GAME_ID",
+        "GAME_DATE",
+        "MATCHUP",
+        "WL",
+        "MIN",
+        "FGM",
+        "FGA",
+        "FG_PCT"
+      ],
+      "note": "LeagueGameLog 2024-25 in 3.6s",
+      "ok": true,
+      "name": "nba_api stats.nba.com LeagueGameLog",
+      "latency_s": 4.06
+    },
+    {
+      "ok": false,
+      "error": "HTTPError: 403 Client Error: Forbidden for url: https://cdn.nba.com/static/json/liveData/scoreboard/todaysScoreboard_00.json",
+      "name": "cdn.nba.com todaysScoreboard",
+      "latency_s": 0.91
+    },
+    {
+      "ok": false,
+      "error": "HTTPError: 403 Client Error: Forbidden for url: https://cdn.nba.com/static/json/staticData/scheduleLeagueV2.json",
+      "name": "cdn.nba.com scheduleLeagueV2",
+      "latency_s": 0.9
+    },
+    {
+      "ok": null,
+      "note": "no game id from today's scoreboard to test",
+      "name": "cdn.nba.com boxscore",
+      "latency_s": 0.0
+    },
+    {
+      "ok": null,
+      "note": "no game id from today's scoreboard to test",
+      "name": "cdn.nba.com playbyplay",
+      "latency_s": 0.0
+    },
+    {
+      "status": 200,
+      "date_queried": "20261216",
+      "events": 13,
+      "cors_allow_origin": "*",
+      "fields": [
+        "id",
+        "uid",
+        "date",
+        "name",
+        "shortName",
+        "season",
+        "competitions",
+        "links",
+        "status"
+      ],
+      "ok": true,
+      "name": "ESPN scoreboard",
+      "latency_s": 0.87
+    },
+    {
+      "status": 200,
+      "cors_allow_origin": "*",
+      "has_boxscore_players": true,
+      "has_plays": true,
+      "fields": [
+        "boxscore",
+        "format",
+        "gameInfo",
+        "leaders",
+        "seasonseries",
+        "injuries",
+        "broadcasts",
+        "pickcenter",
+        "odds",
+        "againstTheSpread",
+        "news",
+        "article"
+      ],
+      "ok": true,
+      "name": "ESPN summary",
+      "latency_s": 0.9
+    },
+    {
+      "ok": false,
+      "status": 401,
+      "note": "API key required even on free tier. Set BALLDONTLIE_API_KEY.",
+      "name": "balldontlie teams",
+      "latency_s": 1.2
+    },
+    {
+      "status": 200,
+      "ok": true,
+      "bytes": 198447,
+      "content_type": "image/png",
+      "cors_allow_origin": null,
+      "name": "cdn.nba.com headshot",
+      "latency_s": 1.13
+    }
+  ]
+}
