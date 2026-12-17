@@ -1,0 +1,114 @@
+# Basketball Wizard: The Oracle. Build Spec
+
+## One line
+A free dark fantasy NBA site where a trained model predicts tonight's games and player stat lines, shows live games with live predictions, publishes its own win/loss record, and lets friends duel it.
+
+## Scope
+Purely predictions and analytics: model predictions, a public record of right and wrong, live scores, live stats, shot charts, and live predictions. No film study and no manual logging. Only two image files carry over from the old Basketball Wizard project (the wizard dunk logo and the battle banner). No code or CSS carries over. This is a new repo.
+
+## UI approach
+- Components come from shadcn and the 8bitcn registry through the shadcn MCP. This replaces hand written CSS.
+- One tokens file defines the theme. Changing the look means changing tokens.
+- Chrome DevTools MCP is the debugging tool for layout and style problems. Playwright MCP is the audit tool.
+
+## Day-one verification (do this before building anything)
+All NBA sources here are unofficial and unverified. First task for Claude Code: write `scripts/check_sources.py` that hits each source from your machine and from a GitHub Actions run, and reports status, latency, and sample fields.
+1. `nba_api` (stats.nba.com). Often blocks cloud and CI IPs. If blocked in Actions, run the pipeline from your own machine on a schedule, or switch to source 2 for box scores.
+2. `cdn.nba.com/static/json/liveData/` (scoreboard, boxscore, playbyplay). Check CORS from a browser.
+3. ESPN site API (unofficial scoreboard and summary endpoints). Fallback for schedule and live scores.
+4. balldontlie free tier. Rate limited, reliable, good last resort.
+5. Headshots: `cdn.nba.com/headshots/nba/latest/1040x760/{personId}.png`. Hotlinking an unofficial path, so add a pixel silhouette fallback.
+Decide the source chain from the results, then write it into this file. Credit the data sources in the site footer. Keep the site non-commercial.
+
+## Architecture
+```
+GitHub Actions (nightly)         Cloudflare Worker (live)        Supabase (free)
+  pull data -> features             proxy live feeds                picks, reactions, guild
+  train / score models              10s edge cache                  (RLS on)
+  update ledger                          |                               |
+  write public/data/*.json               v                               v
+            \                       Browser (Cloudflare Pages)  <--------/
+             \---- static JSON ---> React app: Arena, Prophecies, Heroes, Duel
+```
+No always-on server. Everything is static files plus one stateless Worker.
+
+## Data contracts (JSON in `public/data/`)
+- `schedule.json`: games for the next 7 days and last 3, with ids, teams, tipoff.
+- `predictions/{date}.json`: per game win probability and margin; per player points, rebounds, assists with a low/high band.
+- `ledger.json`: every prediction ever made, with actual result, tolerance, and win or loss. Append only.
+- `accuracy.json`: aggregates computed from the ledger (record, MAE, Brier, calibration bins, vs baseline).
+- `players/{id}.json`: season averages, game log, zone shooting, tendencies, last 10 form.
+- `awards.json`: MVP, Most Improved, Sixth Man race with scores and history.
+- `lineups.json`: five-man units with minutes and net rating (minimum minutes filter).
+
+## The prediction engine
+1. Baselines first. Season average and last 10 average. Every model must beat these or it does not ship.
+2. Features: rolling form (3, 5, 10), minutes trend, opponent defense rating and pace, home or away, rest days, back to back, usage, injuries if a free source exists.
+3. Models: LightGBM per stat (points, rebounds, assists) plus team win probability and margin. Then a small PyTorch MLP on the same features, compared head to head and shown on the Oracle's Record page. Gradient boosting usually wins on tabular data. Showing both honestly is the point.
+4. Backtest walk forward by date. No leakage: features only from games before the prediction date. Save the backtest as the first rows of the ledger, marked `backfilled`, and never mix those into the live record.
+5. Win or loss rule: a stat prediction is a **win** if the actual lands within tolerance of the prediction. Put tolerances in `config/tolerances.json` (suggested start: points 20%, rebounds 25%, assists 25%, with an absolute floor of 2 so low numbers are not impossible). Game predictions: win if the picked side wins. Show the record by stat, by team, and by confidence band.
+6. Awards: ranking model trained on past award voting shares from historical stats (MVP, Most Improved, Sixth Man). Output a score and probability for the top 10, refreshed nightly.
+7. Lineups: net rating per five-man unit from play-by-play with minutes filters. Show best and worst with sample size.
+
+## Live predictions
+- **Live win probability**: logistic model on score margin, time remaining, possession if available, and the pre-game probability. Update on each poll. Chart it as a line.
+- **Live player projection**: blend the pre-game prediction with the current per-minute rate, weighted by minutes played, so early projections stay near the prior and late ones follow the game. Show `predicted 24, pace 29` per player, with the band.
+- When a game goes final, write the result into the ledger from the final box score.
+
+## The Arena (live)
+- Scoreboard with clear leading and trailing state, quarter and clock, and a game rail you can scroll by date.
+- Play-by-play feed styled as a combat log, auto scroll with pause on scroll up. Rate each play (dunk, clutch shot, and-one, steal, block) with a simple rule based score and highlight the big ones.
+- Per play shot chart dot and a live shot chart for the game.
+- Polling every 10 to 15 seconds through the Worker. Show "updated Ns ago". If a poll fails, keep the last data and show a stale banner.
+
+## Pages
+1. **Start screen**: pixel loading bar while data preloads, then the ENTER button. Music starts on click (browsers require the gesture). Battle banner as a slow parallax background with lightning flicker and embers. Mute toggle always visible, choice remembered. Reduced motion respected.
+2. **Tonight**: games, predictions, confidence, the timeline scroller.
+3. **The Arena**: live game page above.
+4. **Heroes**: search and team filter. Hero page is a character sheet: headshot, RPG attributes derived from real percentile stats, game log, zone hot map, tendencies, and the model's next game prediction.
+5. **Oracle's Record**: public accuracy. Record, MAE vs baseline, calibration chart, LightGBM vs MLP, last 50 results.
+6. **Trials**: award races with trend lines.
+7. **Lineups**: five-man units.
+8. **The Duel**: friends pick a stat line or winner before tipoff, the model has its pick, leaderboard of friends vs the model. Supabase for picks, magic link or simple nickname login. Lock picks at tipoff server side.
+
+## Build order (aim for one day, cut from the bottom)
+| Phase | Deliver | Done when |
+|---|---|---|
+| 0 | Repo, scaffold, shadcn init, MCPs, 8bitcn check, source check, deploy hello world | Live URL exists, `/mcp` shows playwright, shadcn, chrome-devtools connected |
+| 1 | Pipeline: schedule, box scores, features, baseline predictions, ledger | `ledger.json` fills nightly in Actions |
+| 2 | App shell, theme, start screen with audio, Tonight page | Friends can open the link and see tonight |
+| 3 | Worker plus The Arena with live scores and play-by-play | A real live game updates on screen |
+| 4 | LightGBM models, Oracle's Record, live projections | Models beat baseline on backtest, shown on the page |
+| 5 | Hero pages with shot hot zones | Any player page loads with a headshot or fallback |
+| 6 | The Duel | Two friends can play against the model |
+| Stretch | MLP comparison, Trials, Lineups | After everything above is stable |
+
+Do not start a phase until the previous one is deployed and checked with Playwright. When assigned a phase range, stop at its end and write STATUS.md.
+
+## MCP setup (free only)
+- **Playwright MCP**: drive and audit the running app. Standing instruction: after every UI change, load the page, screenshot at 390 and 1440 wide, check the console, and fix before reporting done.
+- **shadcn MCP (official)**: `pnpm dlx shadcn@latest mcp init --client claude`, run after the shadcn project is initialized. Install components from the registry, restyle only through tokens.
+- **8bitcn registry** (retro pixel components on shadcn): `pnpm dlx shadcn@latest add @8bitcn/<component>`. Confirm this works in Phase 0. If a component is missing, use the standard shadcn component and apply tokens.
+- **Chrome DevTools MCP (Google)**: `claude mcp add chrome-devtools --scope user npx chrome-devtools-mcp@latest`. Needs Chrome stable and Node 20.19 or newer. Use for computed style, layout, console, network, and performance traces. It sends Google usage statistics, so never open pages with private data in it.
+- **Context7** (optional): current docs for React, Tailwind, Motion, Cloudflare Workers, Supabase.
+- GitHub through the `gh` CLI, not a separate MCP.
+Skip any MCP that needs a paid plan.
+
+## Audio and art rules
+- Music: OpenGameArt, Pixabay, or Kevin MacLeod (CC-BY, credit him). Record title, author, source URL, license in `public/audio/LICENSES.md`.
+- Fonts: Press Start 2P and VT323 are open licensed on Google Fonts. Self host them.
+- New art stays original. Do not imitate specific commercial games.
+
+## Metrics to capture (these become resume bullets)
+Record each as you go, with the date.
+- Model MAE vs the season average baseline, per stat, on the walk forward backtest.
+- Live ledger record after N days (wins, losses, rate).
+- LightGBM vs MLP result.
+- Live update latency (Worker cache hit rate, time from event to screen).
+- Pipeline runtime and rows processed per night.
+- Lighthouse performance and accessibility scores on mobile.
+- Number of friends who used the Duel and picks made.
+Resume rule: every bullet states what you built and its measured impact. Do not write a bullet until the number exists. Do not claim neural networks unless the MLP is trained and evaluated.
+
+## Status
+Not started.
