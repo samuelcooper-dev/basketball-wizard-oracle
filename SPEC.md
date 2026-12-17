@@ -90,6 +90,13 @@ The Versus page (inside Oracle's Record) reads JSON for:
 - Learning curve: error on a fixed test set vs training size, per model.
 If the neural network never beats the statistical model, report that honestly.
 
+## Lock time, injuries and DNP voiding (Phase 1.6)
+Decision: predictions are frozen at a lock time (about 90 minutes before tipoff) using the latest injury status. The ledger stores the lock timestamp and the injury inputs used. Players who record 0 minutes get status "dnp". DNP rows are voided: excluded from wins, losses, MAE, and the headline record, and shown as a separate count.
+
+- Injury data is stored as normalized status rows only (player id, team id, status, fetched_at). No commentary text from any source is stored or republished.
+- Injury features use point-in-time data: the last report before the lock, never anything from after the game.
+- Players who play limited minutes are not voided. Only 0 minutes is a DNP.
+
 ## Live predictions
 - **Live win probability**: logistic model on score margin, time remaining, possession if available, and the pre-game probability. Update on each poll. Chart it as a line.
 - **Live player projection**: blend the pre-game prediction with the current per-minute rate, weighted by minutes played, so early projections stay near the prior and late ones follow the game. Show `predicted 24, pace 29` per player, with the band.
@@ -117,6 +124,7 @@ If the neural network never beats the statistical model, report that honestly.
 | 0 | Repo, scaffold, shadcn init, MCPs, 8bitcn check, source check, deploy hello world | Live URL exists, `/mcp` shows playwright, shadcn, chrome-devtools connected |
 | 1 | Pipeline: schedule, box scores, features, baseline predictions, ledger | `ledger.json` fills nightly in Actions |
 | 1.5 | Statistical model, MLP challenger, ledger redesign, Versus data | Backtest numbers for all three contenders in STATUS.md |
+| 1.6 | Injury logging, lock time, DNP voiding, injury features | Ablation shows effect with and without injury features |
 | 2 | App shell, theme, start screen with audio, Tonight page | Friends can open the link and see tonight |
 | 3 | Worker plus The Arena with live scores and play-by-play | A real live game updates on screen |
 | 4 | LightGBM models, Oracle's Record, live projections | Models beat baseline on backtest, shown on the page |
