@@ -1,7 +1,10 @@
+@layer ui-sdk;
+
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
+@import "@ui-sdk/core/layer.css";
 
 @custom-variant dark (&:is(.dark *));
 

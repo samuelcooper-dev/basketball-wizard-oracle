@@ -11,3 +11,4 @@ __pycache__
 .pipeline-cache
 *.log
 .playwright-mcp
+shots
