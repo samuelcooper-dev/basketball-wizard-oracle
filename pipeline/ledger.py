@@ -1,11 +1,23 @@
-"""The ledger: every prediction ever made, graded against the final box score. Append only.
+"""The ledger (schema 2): every prediction ever made, one row per model per prediction. Append only.
 
-Two files, never mixed:
-  public/data/ledger.json              origin == "live"        predictions made before tipoff by the nightly run
-  public/data/ledger.backfilled.json   origin == "backfilled"  walk-forward backtest rows
+A row stores the raw prediction, the interval and the actual. It never stores a result or a tolerance.
+Win or loss is computed at display time by pipeline/grading.py from config/tolerances.json.
 
-Compact column format keeps the file small: {"columns": [...], "rows": [[...], ...]}.
-Rows are never edited. A row id already present is never rewritten.
+Layout, sharded by month so a page only fetches what it shows:
+  public/data/ledger/live/YYYY-MM.json         origin "live"        made before tipoff by the nightly run
+  public/data/ledger/backfilled/YYYY-MM.json   origin "backfilled"  walk-forward backtest, never mixed into live
+  public/data/ledger/index.json                shard list with row counts and byte sizes
+
+Row id (never stored, derived): game_id|kind|stat|subject_id|model. A row id already present is never rewritten.
+
+Columns
+  kind     "game" or "player"
+  stat     "win" for games, "pts" | "reb" | "ast" for players
+  subject  game: home team id (pred is P(home wins)).  player: player id
+  pred     game: probability home wins.  player: predicted stat value
+  low/high player: the model's own 80 percent interval (blank for games, and for baseline v1 rows a +-1 std band)
+  actual   game: 1 if home won, else 0.  player: the stat line, or null if the player did not play
+  margin_* game only: predicted and actual home margin
 """
 
 from __future__ import annotations
@@ -15,56 +27,57 @@ import math
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
+
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "public" / "data"
-LIVE_FILE = DATA / "ledger.json"
-BACKFILL_FILE = DATA / "ledger.backfilled.json"
-TOLERANCES = json.loads((ROOT / "config" / "tolerances.json").read_text())
+LEDGER_DIR = DATA / "ledger"
+INDEX_FILE = LEDGER_DIR / "index.json"
+SCHEMA = 2
+ORIGINS = ("live", "backfilled")
 
 COLUMNS = [
-    "id", "date", "game_id", "kind", "stat", "team_id", "team", "subject_id", "subject",
-    "pred", "low", "high", "conf", "base_season", "base_l10",
-    "actual", "tol", "result", "margin_pred", "margin_actual", "model", "origin", "made_at",
+    "date", "game_id", "kind", "stat", "subject_id", "team_id", "opp_id", "model", "model_version",
+    "pred", "low", "high", "actual", "margin_pred", "margin_actual", "origin", "made_at",
 ]
 IDX = {c: i for i, c in enumerate(COLUMNS)}
 
 
-def tolerance(stat: str, pred: float) -> float:
-    t = TOLERANCES[stat]
-    return max(float(t["floor"]), float(t["pct"]) * pred)
+def row_id(r: list[Any]) -> str:
+    return f"{r[IDX['game_id']]}|{r[IDX['kind']]}|{r[IDX['stat']]}|{r[IDX['subject_id']]}|{r[IDX['model']]}"
 
 
-def player_row(date: str, game_id: str, team_id: int, team: str, player_id: int, name: str, stat: str,
-               rec: dict[str, float], actual: float | None, model: str, origin: str, made_at: str | None) -> list[Any]:
-    pred = rec["pred"]
-    tol = tolerance(stat, pred)
-    if actual is None:
-        result = "void"  # did not play: nothing to grade
-    else:
-        result = "win" if abs(actual - pred) <= tol else "loss"
-    return [f"{game_id}:player:{stat}:{player_id}", date, game_id, "player", stat, team_id, team, player_id, name,
-            round(pred, 2), round(rec["low"], 2), round(rec["high"], 2), None,
-            round(rec["base_season"], 2), round(rec["base_l10"], 2),
-            actual, round(tol, 2), result, None, None, model, origin, made_at]
+def _r(x: float | None, nd: int = 2) -> float | None:
+    if x is None or (isinstance(x, float) and not math.isfinite(x)):
+        return None
+    return round(float(x), nd)
 
 
-def game_row(date: str, game_id: str, home: dict, away: dict, home_prob: float, pred_margin: float,
-             home_score: int | None, away_score: int | None, model: str, origin: str, made_at: str | None) -> list[Any]:
-    pick = home if home_prob >= 0.5 else away
-    conf = max(home_prob, 1 - home_prob)
+def player_row(date: str, game_id: str, team_id: int, opp_id: int, player_id: int, stat: str, model: str,
+               version: str, pred: float, low: float, high: float, actual: float | None, origin: str,
+               made_at: str | None) -> list[Any]:
+    return [date, str(game_id), "player", stat, int(player_id), int(team_id), int(opp_id), model, version,
+            _r(pred), _r(low), _r(high), None if actual is None else int(actual), None, None, origin, made_at]
+
+
+def game_row(date: str, game_id: str, home_id: int, away_id: int, model: str, version: str, home_prob: float,
+             pred_margin: float, home_score: int | None, away_score: int | None, origin: str,
+             made_at: str | None) -> list[Any]:
     if home_score is None or away_score is None:
-        actual, result, m_actual = None, "void", None
+        actual, m_actual = None, None
     else:
-        home_won = home_score > away_score
-        actual = 1 if home_won else 0
-        result = "win" if (home_prob >= 0.5) == home_won else "loss"
-        m_actual = home_score - away_score
-    return [f"{game_id}:game:win", date, game_id, "game", "win", pick["id"], pick["abbr"], pick["id"], pick["abbr"],
-            round(home_prob, 4), None, None, round(conf, 4), None, None,
-            actual, None, result, round(pred_margin, 2), m_actual, model, origin, made_at]
+        actual, m_actual = int(home_score > away_score), int(home_score - away_score)
+    return [date, str(game_id), "game", "win", int(home_id), int(home_id), int(away_id), model, version,
+            _r(home_prob, 4), None, None, actual, _r(pred_margin), m_actual, origin, made_at]
 
 
-def load(path: Path) -> list[list[Any]]:
+# ---------------------------------------------------------------- storage
+
+def shard_path(origin: str, month: str) -> Path:
+    return LEDGER_DIR / origin / f"{month}.json"
+
+
+def _read_shard(path: Path) -> list[list[Any]]:
     if not path.exists():
         return []
     blob = json.loads(path.read_text())
@@ -73,98 +86,128 @@ def load(path: Path) -> list[list[Any]]:
     return blob["rows"]
 
 
-def save(path: Path, rows: list[list[Any]], extra: dict[str, Any] | None = None) -> None:
+def _write_shard(origin: str, month: str, rows: list[list[Any]]) -> None:
+    path = shard_path(origin, month)
     path.parent.mkdir(parents=True, exist_ok=True)
-    blob = {"schema": 1, "columns": COLUMNS, **(extra or {}), "rows": rows}
+    blob = {"schema": SCHEMA, "origin": origin, "month": month, "columns": COLUMNS, "rows": rows}
     path.write_text(json.dumps(blob, separators=(",", ":")))
 
 
-def append_only(path: Path, new_rows: list[list[Any]], extra: dict[str, Any] | None = None) -> int:
-    """Add rows whose id is not already present. Returns how many were added. Existing rows are untouched."""
-    rows = load(path)
-    seen = {r[IDX["id"]] for r in rows}
-    fresh = [r for r in new_rows if r[IDX["id"]] not in seen]
-    if fresh:
-        rows.extend(fresh)
-        rows.sort(key=lambda r: (r[IDX["date"]], r[IDX["game_id"]], r[IDX["id"]]))
-        save(path, rows, extra)
-    return len(fresh)
+def sort_key(r: list[Any]) -> tuple:
+    return (r[IDX["date"]], r[IDX["game_id"]], r[IDX["kind"]], r[IDX["stat"]], r[IDX["subject_id"]], r[IDX["model"]])
 
 
-# ---------------------------------------------------------------- aggregates
-
-def _record(rows: list[list[Any]]) -> dict[str, Any]:
-    w = sum(1 for r in rows if r[IDX["result"]] == "win")
-    l = sum(1 for r in rows if r[IDX["result"]] == "loss")
-    v = sum(1 for r in rows if r[IDX["result"]] == "void")
-    return {"wins": w, "losses": l, "voids": v, "rate": round(w / (w + l), 4) if (w + l) else None}
+def months(origin: str) -> list[str]:
+    d = LEDGER_DIR / origin
+    return sorted(p.stem for p in d.glob("*.json")) if d.exists() else []
 
 
-def accuracy_section(rows: list[list[Any]]) -> dict[str, Any]:
-    """Aggregates computed only from ledger rows. Nothing here is typed by hand."""
-    g = lambda r, c: r[IDX[c]]  # noqa: E731
-    games = [r for r in rows if g(r, "kind") == "game" and g(r, "result") != "void"]
-    out: dict[str, Any] = {"rows": len(rows), "from": min((g(r, "date") for r in rows), default=None),
-                           "to": max((g(r, "date") for r in rows), default=None)}
+def load(origin: str) -> list[list[Any]]:
+    rows: list[list[Any]] = []
+    for m in months(origin):
+        rows.extend(_read_shard(shard_path(origin, m)))
+    return rows
 
-    # ---- games
-    gsec: dict[str, Any] = {"record": _record([r for r in rows if g(r, "kind") == "game"])}
-    if games:
-        probs = [g(r, "pred") for r in games]
-        home_won = [g(r, "actual") for r in games]
-        brier = sum((p - y) ** 2 for p, y in zip(probs, home_won)) / len(games)
-        always_home = sum(home_won) / len(games)
-        m_err = [abs(g(r, "margin_pred") - g(r, "margin_actual")) for r in games]
-        mean_margin = sum(g(r, "margin_actual") for r in games) / len(games)
-        m_base = [abs(mean_margin - g(r, "margin_actual")) for r in games]
-        gsec.update({
-            "brier": round(brier, 4),
-            "brier_coin_flip": 0.25,
-            "home_always_rate": round(always_home, 4),
-            "margin_mae": round(sum(m_err) / len(m_err), 3),
-            "margin_mae_baseline_mean": round(sum(m_base) / len(m_base), 3),
-        })
-        bins = []
-        for lo in [i / 10 for i in range(10)]:
-            sel = [(p, y) for p, y in zip(probs, home_won) if lo <= p < lo + 0.1 or (lo == 0.9 and p == 1.0)]
-            if sel:
-                bins.append({"lo": lo, "hi": round(lo + 0.1, 1), "n": len(sel),
-                             "mean_pred": round(sum(p for p, _ in sel) / len(sel), 4),
-                             "home_win_rate": round(sum(y for _, y in sel) / len(sel), 4)})
-        gsec["calibration"] = bins
-        bands = []
-        for lo, hi in [(0.5, 0.6), (0.6, 0.7), (0.7, 0.8), (0.8, 1.01)]:
-            sel = [r for r in games if lo <= g(r, "conf") < hi]
-            if sel:
-                bands.append({"band": f"{int(lo*100)}-{min(int(hi*100), 100)}", **_record(sel)})
-        gsec["by_confidence_band"] = bands
-    teams: dict[str, list] = {}
+
+def load_game_ids(origin: str) -> set[str]:
+    return {r[IDX["game_id"]] for r in load(origin)}
+
+
+def append_only(origin: str, new_rows: list[list[Any]]) -> int:
+    """Add rows whose id is not already present. Existing rows are never touched. Returns rows added."""
+    by_month: dict[str, list[list[Any]]] = {}
+    for r in new_rows:
+        if r[IDX["origin"]] != origin:
+            raise ValueError(f"row origin {r[IDX['origin']]!r} does not match ledger {origin!r}")
+        by_month.setdefault(r[IDX["date"]][:7], []).append(r)
+    added = 0
+    for month, rs in by_month.items():
+        existing = _read_shard(shard_path(origin, month))
+        seen = {row_id(r) for r in existing}
+        fresh = []
+        for r in rs:
+            rid = row_id(r)
+            if rid not in seen:
+                seen.add(rid)
+                fresh.append(r)
+        if fresh:
+            existing.extend(fresh)
+            existing.sort(key=sort_key)
+            _write_shard(origin, month, existing)
+            added += len(fresh)
+    return added
+
+
+def replace_origin(origin: str, rows: list[list[Any]]) -> None:
+    """Rebuild a whole origin from scratch. Only the manual backtest does this, and only for 'backfilled'."""
+    if origin != "backfilled":
+        raise ValueError("only the backfilled ledger may be rebuilt; live is append only")
+    d = LEDGER_DIR / origin
+    if d.exists():
+        for p in d.glob("*.json"):
+            p.unlink()
+    by_month: dict[str, list[list[Any]]] = {}
     for r in rows:
-        if g(r, "kind") == "game":
-            teams.setdefault(g(r, "team"), []).append(r)
-    gsec["by_team"] = {t: _record(v) for t, v in sorted(teams.items())}
-    out["games"] = gsec
+        by_month.setdefault(r[IDX["date"]][:7], []).append(r)
+    for month, rs in by_month.items():
+        rs.sort(key=sort_key)
+        _write_shard(origin, month, rs)
 
-    # ---- players
-    psec: dict[str, Any] = {}
-    for stat in ("pts", "reb", "ast"):
-        sel_all = [r for r in rows if g(r, "kind") == "player" and g(r, "stat") == stat]
-        sel = [r for r in sel_all if g(r, "result") != "void"]
-        s: dict[str, Any] = {"record": _record(sel_all)}
-        if sel:
-            n = len(sel)
-            s["mae"] = round(sum(abs(g(r, "pred") - g(r, "actual")) for r in sel) / n, 3)
-            s["mae_base_season"] = round(sum(abs(g(r, "base_season") - g(r, "actual")) for r in sel) / n, 3)
-            s["mae_base_l10"] = round(sum(abs(g(r, "base_l10") - g(r, "actual")) for r in sel) / n, 3)
-            inside = sum(1 for r in sel if g(r, "low") <= g(r, "actual") <= g(r, "high"))
-            s["band_coverage"] = round(inside / n, 4)
-        by_team: dict[str, list] = {}
-        for r in sel_all:
-            by_team.setdefault(g(r, "team"), []).append(r)
-        s["by_team"] = {t: _record(v) for t, v in sorted(by_team.items())}
-        psec[stat] = s
-    out["players"] = psec
-    out["models"] = sorted({g(r, "model") for r in rows})
+
+def write_index() -> dict[str, Any]:
+    shards = []
+    for origin in ORIGINS:
+        for m in months(origin):
+            p = shard_path(origin, m)
+            n = len(_read_shard(p))
+            shards.append({"origin": origin, "month": m, "rows": n, "bytes": p.stat().st_size,
+                           "path": f"ledger/{origin}/{m}.json"})
+    idx = {"schema": SCHEMA, "columns": COLUMNS, "shards": shards}
+    LEDGER_DIR.mkdir(parents=True, exist_ok=True)
+    INDEX_FILE.write_text(json.dumps(idx, separators=(",", ":")))
+    return idx
+
+
+def to_frame(rows: list[list[Any]]) -> pd.DataFrame:
+    df = pd.DataFrame(rows, columns=COLUMNS)
+    for c in ("pred", "low", "high", "actual", "margin_pred", "margin_actual"):
+        df[c] = pd.to_numeric(df[c], errors="coerce")
+    return df
+
+
+# ---------------------------------------------------------------- migration from schema 1
+
+V1_COLUMNS = [
+    "id", "date", "game_id", "kind", "stat", "team_id", "team", "subject_id", "subject",
+    "pred", "low", "high", "conf", "base_season", "base_l10",
+    "actual", "tol", "result", "margin_pred", "margin_actual", "model", "origin", "made_at",
+]
+
+
+def migrate_v1_rows(v1_rows: list[list[Any]], teams: pd.DataFrame, model: str = "baseline") -> list[list[Any]]:
+    """Convert schema 1 rows to schema 2. Raw pred, interval, actual, margin, model version and origin carry over.
+
+    Dropped on purpose: tol, result, conf, base_* (all derivable), and names (they live in entities.json).
+    Schema 1 did not store the opponent or, for games, the home team, so both come from the games cache.
+    The old model name becomes model_version, and every old row is a baseline row.
+    """
+    ix = {c: i for i, c in enumerate(V1_COLUMNS)}
+    sides = teams.set_index("game_id")[["home_id", "away_id"]].to_dict("index")
+    out = []
+    for r in v1_rows:
+        gid = str(r[ix["game_id"]])
+        s = sides[gid]
+        if r[ix["kind"]] == "game":
+            home, away = int(s["home_id"]), int(s["away_id"])
+            out.append([r[ix["date"]], gid, "game", "win", home, home, away, model, r[ix["model"]],
+                        r[ix["pred"]], None, None, r[ix["actual"]], r[ix["margin_pred"]], r[ix["margin_actual"]],
+                        r[ix["origin"]], r[ix["made_at"]]])
+        else:
+            tid = int(r[ix["team_id"]])
+            opp = int(s["away_id"]) if tid == int(s["home_id"]) else int(s["home_id"])
+            out.append([r[ix["date"]], gid, "player", r[ix["stat"]], int(r[ix["subject_id"]]), tid, opp, model,
+                        r[ix["model"]], r[ix["pred"]], r[ix["low"]], r[ix["high"]], r[ix["actual"]], None, None,
+                        r[ix["origin"]], r[ix["made_at"]]])
     return out
 
 
@@ -174,6 +217,6 @@ def sanitize(obj: Any) -> Any:
         return None
     if isinstance(obj, dict):
         return {k: sanitize(v) for k, v in obj.items()}
-    if isinstance(obj, list):
+    if isinstance(obj, (list, tuple)):
         return [sanitize(v) for v in obj]
     return obj

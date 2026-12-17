@@ -1,0 +1,12 @@
+{
+  "_comment": "Settings for the model-vs-model backtest and the Versus page. Changing these rebuilds the backfilled ledger on the next `python -m pipeline.run --backtest`; it never touches live rows.",
+  "backtest_start": "2026-10-01",
+  "refit_days": 1,
+  "learning_curve": {
+    "test_from": "2026-11-16",
+    "test_to": "2026-12-16",
+    "sizes_in_months": [1, 2, 3, 4, 6, 8]
+  },
+  "min_graded_for_claim": 100,
+  "rolling_days": 14
+}

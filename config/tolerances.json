@@ -1,6 +1,9 @@
 {
-  "_comment": "A stat prediction wins if |actual - predicted| <= max(floor, pct * predicted).",
-  "pts": { "pct": 0.20, "floor": 2 },
-  "reb": { "pct": 0.25, "floor": 2 },
-  "ast": { "pct": 0.25, "floor": 2 }
+  "_comment": "Applied at display time only. The ledger stores raw predictions, intervals and actuals, never a result. mode 'interval': win if low <= actual <= high (the model's own stored prediction interval, so the record is also a calibration test). mode 'percent': win if |actual - pred| <= max(floor, pct * pred). 'headline' is the record shown first; 'secondary' is shown beside it. Changing this file re-grades history without touching a stored row.",
+  "interval_level": 0.8,
+  "stats": {
+    "pts": { "headline": "interval", "secondary": "percent", "percent": { "pct": 0.20, "floor": 2 } },
+    "reb": { "headline": "interval", "secondary": "percent", "percent": { "pct": 0.25, "floor": 2 } },
+    "ast": { "headline": "interval", "secondary": "percent", "percent": { "pct": 0.25, "floor": 2 } }
+  }
 }

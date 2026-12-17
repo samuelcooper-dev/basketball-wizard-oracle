@@ -18,6 +18,11 @@ CARRYOVER = 0.75
 ELO_PER_POINT = 28.0   # elo difference that equals one point of expected margin
 
 
+def from_diff(diff: float) -> tuple[float, float]:
+    """(P(home wins), expected home margin) from a rating gap."""
+    return 1.0 / (1.0 + 10 ** (-diff / 400.0)), diff / ELO_PER_POINT
+
+
 @dataclass
 class Elo:
     ratings: dict[int, float] = field(default_factory=dict)
@@ -32,16 +37,19 @@ class Elo:
                 self.ratings[t] = CARRYOVER * r + (1 - CARRYOVER) * MEAN_RATING
         self.season = season
 
-    def predict(self, home: int, away: int, season: int | None = None) -> tuple[float, float]:
-        """(P(home wins), expected home margin). Does not change state."""
+    def diff(self, home: int, away: int, season: int | None = None) -> float:
+        """Pre-game rating gap including the home edge. Does not change state."""
         if season is not None and self.season is not None and season != self.season:
             # first game of a new season: apply the regression to a copy of the two teams
             rh = CARRYOVER * self._r(home) + (1 - CARRYOVER) * MEAN_RATING
             ra = CARRYOVER * self._r(away) + (1 - CARRYOVER) * MEAN_RATING
         else:
             rh, ra = self._r(home), self._r(away)
-        diff = rh + HOME_EDGE - ra
-        return 1.0 / (1.0 + 10 ** (-diff / 400.0)), diff / ELO_PER_POINT
+        return rh + HOME_EDGE - ra
+
+    def predict(self, home: int, away: int, season: int | None = None) -> tuple[float, float]:
+        """(P(home wins), expected home margin). Does not change state."""
+        return from_diff(self.diff(home, away, season))
 
     def update(self, home: int, away: int, home_score: int, away_score: int, season: int) -> None:
         self._new_season(season)
@@ -65,7 +73,8 @@ def walk_forward(games: pd.DataFrame) -> tuple[pd.DataFrame, Elo]:
     elo = Elo()
     out = []
     for g in games.itertuples(index=False):
-        p, m = elo.predict(g.home_id, g.away_id, g.season)
-        out.append((g.game_id, p, m))
+        d = elo.diff(g.home_id, g.away_id, g.season)
+        p, m = from_diff(d)
+        out.append((g.game_id, p, m, d))
         elo.update(g.home_id, g.away_id, g.home_score, g.away_score, g.season)
-    return pd.DataFrame(out, columns=["game_id", "home_prob", "pred_margin"]), elo
+    return pd.DataFrame(out, columns=["game_id", "home_prob", "pred_margin", "elo_diff"]), elo
