@@ -10,7 +10,37 @@ from typing import Any
 from .features import STATS
 
 
-def build(versus: dict[str, Any]) -> dict[str, Any]:
+def _noise_tail(ab: dict[str, Any] | None) -> str:
+    base = ("Standard errors in the model comparison treat each player line as independent, but lines from the same game are "
+            "correlated, so they are probably somewhat too small.")
+    if not ab:
+        return base
+    ratios = [d["boot_se"] / d["naive_se"] for m in ab["models"].values() for d in m["players"].values() if d.get("naive_se")]
+    ratios = [r for r in ratios if r > 0]
+    if not ratios:
+        return base
+    return (base + f" In the injury ablation a game-clustered bootstrap gave player-line standard errors {min(ratios):.2f} to "
+            f"{max(ratios):.2f} times the independent ones, so the effect is real but the intervals are a bit wider. "
+            f"The ablation labels use the bootstrap.")
+
+
+def _calibration_item(cal: dict[str, Any] | None) -> list[dict[str, Any]]:
+    st = ((cal or {}).get("models") or {}).get("statistical")
+    if not st:
+        return []
+
+    def pooled(k: str) -> dict[str, Any]:
+        return next(r for r in st[k]["reliability"] if r.get("pooled"))
+
+    raw, fit = pooled("raw"), pooled("platt")
+    return [{"id": "calibration", "title": "Win probabilities are still overconfident at 70 to 90 percent",
+             "text": f"Game probabilities are Platt scaled, fitted walk-forward on earlier games only. In the backtest the statistical "
+                     f"model's picks at 70 to 90 percent confidence won {raw['hit_rate'] * 100:.1f}% of {raw['n']} games before scaling "
+                     f"and {fit['hit_rate'] * 100:.1f}% of {fit['n']} after, against about {fit['mean_conf'] * 100:.0f}% claimed. "
+                     f"Scaling helped a little but did not fix it. The cause is unknown (a new-season shift or small samples are both possible)."}]
+
+
+def build(versus: dict[str, Any], calibration: dict[str, Any] | None = None, ablation: dict[str, Any] | None = None) -> dict[str, Any]:
     bf, live = versus.get("backfilled") or {}, versus.get("live") or {}
     min_n = versus.get("min_graded_for_claim")
     games, lines = bf.get("n_games", 0), bf.get("n_player_lines", 0)
@@ -35,14 +65,14 @@ def build(versus: dict[str, Any]) -> dict[str, Any]:
          "text": "Scores, box scores, schedules and live injury status come from ESPN's unofficial public endpoints, which can change "
                  "or stop without notice. Historical injury reports come from a community compilation of the official NBA report. "
                  "Every page shows when it was last updated, and a missed fetch leaves gaps instead of invented values."},
-        {"id": "injury_scale", "title": "Backtest and live injury data differ",
-         "text": "The backtest uses the official report history with five statuses. Live lock runs use ESPN's feed, which has a "
-                 "coarser scale. The injury features were measured on the first kind and used on the second."},
+        {"id": "injury_scale", "title": "Injury inputs are coarse and from two sources",
+         "text": "Live lock runs use ESPN's feed, which has two statuses (Out and Day-To-Day). The backtest uses the official report "
+                 "history, whose five statuses are collapsed onto those two so both see the same input. The sources can still "
+                 "disagree on who is listed and when, so live performance may differ from the backtest."},
         {"id": "within_noise", "title": "Small gaps are noise",
          "text": f"A difference smaller than twice its paired standard error is labeled 'within noise'. No model is named the leader "
                  f"under {min_n} graded predictions. With {games} backtest games, most game-level gaps between the models "
-                 f"are within noise. Standard errors on player lines treat each line as independent, but lines from the same "
-                 f"game are correlated, so those standard errors are probably too small and player gaps look firmer than they are."},
+                 f"are within noise. {_noise_tail(ablation)}"},
         {"id": "backfilled", "title": "Backfilled results are not the live record",
          "text": f"The backtest ({games} games, {per_stat} player lines per stat, {bf.get('from')} to {bf.get('to')}) is a walk-forward "
                  f"replay with a nominal lock of 90 minutes before tipoff. It is kept apart from the live record, which counts only "
@@ -51,6 +81,7 @@ def build(versus: dict[str, Any]) -> dict[str, Any]:
          "text": f"When a player does not play, the prediction is voided, not scored as a miss, and counted separately "
                  f"({dnp_bf} player-games in the backtest, {dnp_live} live). This keeps records and error metrics about players who "
                  f"played, and it also means the Oracle is never penalized for a scratch it could not see."},
+        *_calibration_item(calibration),
         {"id": "not_advice", "title": "Not betting advice, not affiliated",
          "text": "These are statistical predictions for entertainment and analysis. They are not betting advice. This project is not "
                  "affiliated with, endorsed by, or sponsored by the NBA or ESPN."},

@@ -38,6 +38,10 @@ SNAP_COLS = ["fetched_at", "source", "n_listed", "n_changed"]
 
 STATUS_CODE = {"available": 0, "probable": 1, "questionable": 2, "day-to-day": 2, "doubtful": 3, "out": 4}
 # Probability a listed player plays, used only to weight "minutes at risk" in the teammate feature.
+# ESPN only ever reports two levels, Out and Day-To-Day. The official report has five. Training and the backtest
+# collapse the official five onto ESPN's two so live inputs and backtest inputs are the same variable.
+TWO_LEVEL = {"out": "out", "doubtful": "day-to-day", "questionable": "day-to-day", "probable": "day-to-day",
+             "day-to-day": "day-to-day"}
 P_OUT = {0: 0.0, 1: 0.05, 2: 0.5, 3: 0.85, 4: 1.0}
 _ID = re.compile(r"/id/(\d+)")
 
@@ -51,6 +55,11 @@ def norm_status(raw: str | None) -> str | None:
     if s in STATUS_CODE:
         return s
     return None
+
+
+def two_level(status: str | None) -> str | None:
+    """Official five-level status to ESPN's two-level scale. 'available' or unknown stays None (not listed)."""
+    return TWO_LEVEL.get(status or "")
 
 
 def code(status: str | None) -> int:

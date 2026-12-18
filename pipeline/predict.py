@@ -22,7 +22,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from . import design, ledger
+from . import calibration, design, ledger
 from . import elo as elo_mod
 from . import models as M
 from .features import STATS
@@ -113,7 +113,7 @@ def fit_all(f: Frames, before: str, since: str | None = None, names: list[str] |
 
 def upcoming_records(teams: pd.DataFrame, players: pd.DataFrame, upcoming: list[dict[str, Any]],
                      out_ids: dict[str, set[int]], made_at: str, today: str, inj: pd.DataFrame | None = None,
-                     lock_at: str | None = None) -> list[dict[str, Any]]:
+                     lock_at: str | None = None, calibrators: dict[str, calibration.Platt] | None = None) -> list[dict[str, Any]]:
     """Prediction records, all three models, for games that have not started.
 
     Models are trained on every final game before today, so no model has seen the game date or later.
@@ -126,9 +126,14 @@ def upcoming_records(teams: pd.DataFrame, players: pd.DataFrame, upcoming: list[
     gq = f.gd[f.gd["game_id"].isin(ids)]
     pq = f.el[f.el["game_id"].isin(ids)]
     gpred = {n: m.predict_games(gq).set_index(gq["game_id"]) for n, m in fitted.items()}
+    cal = {n: c for n, c in (calibrators or {}).items() if c.active}
+    raw_prob = {n: gpred[n]["home_prob"].copy() for n in gpred}
+    for n, c in cal.items():
+        gpred[n]["home_prob"] = c.apply(gpred[n]["home_prob"].to_numpy())
     ppred = {n: m.predict_players(pq) for n, m in fitted.items()}
-    meta = {n: {"game_version": M.VERSIONS[n][0], "player_version": M.VERSIONS[n][1], "made_at": made_at,
-                "trained_through": trained_through, "n_train_games": int(len(g_tr)), "n_train_players": int(len(p_tr))}
+    meta = {n: {"game_version": M.VERSIONS[n][0] + (calibration.SUFFIX if n in cal else ""), "player_version": M.VERSIONS[n][1], "made_at": made_at,
+                "trained_through": trained_through, "n_train_games": int(len(g_tr)), "n_train_players": int(len(p_tr)),
+                **({"calibration": {"method": "platt", "a": round(cal[n].a, 4), "b": round(cal[n].b, 4), "n_fit": cal[n].n}} if n in cal else {})}
             for n in M.MODEL_IDS}
 
     share = f.gd.set_index("game_id")[["out_share_home", "out_share_away"]]
@@ -142,7 +147,8 @@ def upcoming_records(teams: pd.DataFrame, players: pd.DataFrame, upcoming: list[
     for g in upcoming:
         gid = g["id"]
         game = {n: {"home_win_prob": round(float(gpred[n].loc[gid, "home_prob"]), 4),
-                    "pred_margin": round(float(gpred[n].loc[gid, "margin"]), 2)} for n in M.MODEL_IDS}
+                    "pred_margin": round(float(gpred[n].loc[gid, "margin"]), 2),
+                    **({"home_win_prob_raw": round(float(raw_prob[n].loc[gid]), 4)} if n in cal else {})} for n in M.MODEL_IDS}
         plist = []
         for pos in by_game.get(gid, []):
             r = pq.iloc[pos]

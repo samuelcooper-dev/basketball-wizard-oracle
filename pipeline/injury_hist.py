@@ -147,6 +147,8 @@ def hist_game_states(hist: pd.DataFrame) -> pd.DataFrame:
     """Same shape as injuries.game_states, so the two sources plug into the same feature code."""
     out = hist.copy()
     out["game_id"] = out["game_id"].astype(str)
+    out["status"] = out["status"].map(injuries.two_level)   # official five levels -> ESPN's two
+    out = out[out["status"].notna()].copy()
     out["code"] = out["status"].map(injuries.code)
     return out[["game_id", "player_id", "team_id", "status", "code", "asof"]].reset_index(drop=True)
 
