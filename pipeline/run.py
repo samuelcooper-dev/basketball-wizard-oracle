@@ -303,6 +303,15 @@ def run_backtest(since: str, with_curve: bool) -> None:
     log.info("backtest done in %.0fs: %s", time.perf_counter() - t0, info)
 
 
+def run_ablation(since: str) -> None:
+    from . import ablation
+    teams, players = ingest.load_cache()
+    f = predict.build_frames(teams, players, inj=injury_state(teams))
+    res = ablation.run(f, since, backtest.CONFIG["refit_days"])
+    write_json(DATA / "ablation.json", {"generated_at": now_utc().isoformat(), **res})
+    log.info("ablation done in %.0fs", res["seconds"]["total"])
+
+
 # ---------------------------------------------------------------- nightly
 
 def run_nightly() -> int:
@@ -372,6 +381,7 @@ def main() -> int:
     ap.add_argument("--migrate-v1", action="store_true")
     ap.add_argument("--lock-check", action="store_true")
     ap.add_argument("--lock", action="store_true")
+    ap.add_argument("--ablation", action="store_true", help="backtest with and without injury features, write ablation.json")
     ap.add_argument("--since", default=backtest.CONFIG["backtest_start"])
     args = ap.parse_args()
     if args.migrate_v1:
@@ -381,6 +391,9 @@ def main() -> int:
         return run_lock_check()
     if args.lock:
         return run_lock()
+    if args.ablation:
+        run_ablation(args.since)
+        return 0
     if args.backtest:
         run_backtest(args.since, not args.no_curve)
         return 0
