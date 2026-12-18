@@ -336,3 +336,23 @@ def test_storing_a_lock_never_replaces_a_stored_prediction(tmp_path, monkeypatch
     made, added = run.store_fresh(stored, {"g1": old}, [new])
     assert (made, added) == (0, 1)
     assert old["game"]["baseline"]["home_win_prob"] == 0.6 and old["lock_at"] is None and "mlp" in old["game"]
+
+
+def test_limitations_numbers_come_from_the_aggregates():
+    from pipeline import limitations
+    ver = {"min_graded_for_claim": 123,
+           "backfilled": {"n_games": 77, "n_player_lines": 3000, "n_dnp_player_games": 9, "from": "2026-10-20", "to": "2026-11-01"},
+           "live": {"n_games": 4, "n_player_lines": 120, "n_dnp_player_games": 2}}
+    out = limitations.build(ver)
+    assert out["size"]["backtest_games"] == 77 and out["size"]["backtest_player_lines_per_stat"] == 1000
+    assert out["size"]["dnp_player_games_voided_live"] == 2
+    text = " ".join(i["text"] for i in out["items"])
+    assert "77 " in text and "123" in text and "1000 player lines" in text
+    ids = {i["id"] for i in out["items"]}
+    assert {"no_lineups", "after_lock", "blowouts", "unofficial_data", "within_noise", "backfilled", "dnp", "not_advice"} <= ids
+
+
+def test_limitations_survive_empty_aggregates():
+    from pipeline import limitations
+    out = limitations.build({})
+    assert out["size"]["backtest_games"] == 0 and len(out["items"]) >= 8

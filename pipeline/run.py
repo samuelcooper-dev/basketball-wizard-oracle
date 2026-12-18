@@ -30,7 +30,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from . import aggregates, backtest, espn, grading, ingest, injuries, injury_hist, ledger, predict
+from . import aggregates, backtest, espn, grading, ingest, injuries, injury_hist, ledger, limitations, predict
 from . import models as M
 
 log = logging.getLogger("pipeline.run")
@@ -144,7 +144,7 @@ def write_outputs() -> dict[str, Any]:
     vcfg = backtest.CONFIG
     rows = {o: ledger.load(o) for o in ledger.ORIGINS}
     stamp = now_utc().isoformat()
-    note = ("Computed from the ledger files only. 'live' rows were made before tipoff by the nightly run. "
+    note = ("Computed from the ledger files only. 'live' rows were frozen before tipoff by a lock run, with the lock time stored. "
             "'backfilled' rows are a walk-forward backtest and are never mixed into the live record. "
             "Wins and losses are computed from config/tolerances.json at build time.")
     acc = {"generated_at": stamp, "note": note, "tolerances": cfg, **{o: aggregates.accuracy(rows[o], cfg) for o in ledger.ORIGINS}}
@@ -153,6 +153,7 @@ def write_outputs() -> dict[str, Any]:
            "models": {m: {"game_version": M.VERSIONS[m][0], "player_version": M.VERSIONS[m][1]} for m in M.MODEL_IDS},
            **{o: aggregates.versus(rows[o], vcfg["min_graded_for_claim"], vcfg["rolling_days"]) for o in ledger.ORIGINS}}
     write_json(DATA / "versus.json", ver)
+    write_json(DATA / "limitations.json", {"generated_at": stamp, **limitations.build(ver)})
     ledger.write_index()
     return {"accuracy": acc, "versus": ver}
 
