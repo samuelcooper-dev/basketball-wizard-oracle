@@ -1,13 +1,82 @@
-# STATUS: Phases 0, 1 and 1.5
+# STATUS: Phases 0, 1, 1.5 and 1.6
 
-Written 2026-12-17. Phase 2 has not been started.
+Written 2026-12-17 (UTC dates in the CI timings are 2026-12-18). Phase 2 has not been started.
 
 ## Summary
-- Phase 1.5 (statistical model, MLP challenger, ledger redesign, Versus data) is done and merged to master locally. It has **not been pushed**, so the new nightly workflow has not run in GitHub Actions yet.
+- Phase 1.6 (injury logging, lock-time predictions, DNP voiding, injury features, ablation) is done, merged to master and pushed. The nightly workflow passes on Python 3.12 (1 min 51 s) and the lock workflow ran once by hand (idle path, 32 s). **The lock path that actually freezes predictions has not run in Actions yet**, because nothing tipped off within the window when I dispatched it.
+- Phase 1.5 (statistical model, MLP, ledger redesign, Versus data) is done. Its numbers below were measured without injury features. Phase 1.6 supersedes them.
 - Phase 1 (pipeline and ledger) is done and verified in GitHub Actions.
 - Phase 0 is done **except the Cloudflare Pages deploy, which is blocked**. No live URL exists.
 
+## Phase 1.6: injuries, lock time, DNP (2026-12-17)
+
+### Headline result
+**The injury features help player stat lines a little and do nothing for games.** Same walk-forward backtest (2026-10-20 to 2026-12-16, 396 games, 6,143 player lines per stat) with and without them, for all three contenders (`public/data/ablation.json`). Difference is with minus without, so negative means better.
+
+| Model | Metric | Without | With | Diff (paired SE) | Verdict |
+|---|---|---|---|---|---|
+| Statistical | Game Brier | 0.2271 | 0.2292 | +0.0021 (0.0023) | within noise |
+| Statistical | Game log loss | 0.6477 | 0.6528 | +0.0051 (0.0057) | within noise |
+| Statistical | Margin MAE | 11.710 | 11.638 | -0.073 (0.106) | within noise |
+| Statistical | Points / Reb / Ast MAE | 5.075 / 1.990 / 1.509 | 5.024 / 1.984 / 1.498 | -0.051 (0.011) / -0.0064 (0.0029) / -0.0106 (0.0024) | helped (1.0 / 0.3 / 0.7%) |
+| MLP | Game Brier | 0.2282 | 0.2305 | +0.0024 (0.0023) | within noise |
+| MLP | Game log loss | 0.6511 | 0.6587 | +0.0076 (0.0063) | within noise |
+| MLP | Margin MAE | 11.743 | 11.626 | -0.117 (0.113) | within noise |
+| MLP | Points / Reb / Ast MAE | 5.051 / 1.970 / 1.478 | 4.961 / 1.955 / 1.466 | -0.090 (0.012) / -0.0143 (0.0035) / -0.0116 (0.0027) | helped (1.8 / 0.7 / 0.8%) |
+| Baseline | everything | unchanged | unchanged | 0 | takes no injury features |
+
+- On games the learned models got slightly worse on Brier and log loss, inside the noise. I **left the features on for games**. Switching them off because of this result would be tuning on the window I score on. Decide it on new data.
+- Player-line standard errors treat lines as independent, but lines from one game are correlated, so they are probably too small. The player gains are 3.9 to 7.5 SE, so they probably survive, but that is not proven.
+- The injury features are a real but small gain (1 to 2% on points). They do not change who leads.
+- Timing: the walk-forward with injury features took 219.5 s for all three models. **The timer for the arm without them read 17,382 s, which is not a compute time.** The machine's clock jumped or the machine slept during that arm. I removed that number from `ablation.json` and the metrics were unaffected.
+
+### New backtest table (with injury features on, now the stored backfilled ledger)
+| Metric (lower is better) | Baseline | Statistical | MLP | Verdict |
+|---|---|---|---|---|
+| Game Brier (n=396) | 0.2344 | **0.2292** | 0.2305 | within noise (1.1 SE) |
+| Game log loss | 0.6655 | **0.6528** | 0.6587 | within noise |
+| Margin MAE | **11.616** | 11.638 | 11.626 | within noise |
+| Points MAE (n=6,143) | 5.109 | 5.024 | **4.961** | MLP leading (4.5 SE over statistical, 7.0 over baseline) |
+| Rebounds MAE | 2.009 | 1.984 | **1.955** | MLP leading (4.3 and 7.0 SE) |
+| Assists MAE | 1.506 | 1.498 | **1.466** | MLP leading (6.0 and 6.5 SE) |
+
+- Pick rate: 63.4% baseline, 62.6% statistical, 63.1% MLP (informational). Brier skill against the baseline: statistical +2.2%, MLP +1.7%.
+- 80% interval coverage, pts / reb / ast: baseline 0.772 / 0.774 / 0.780, statistical 0.788 / 0.805 / 0.819, MLP 0.806 / 0.814 / 0.834.
+- This changes the Phase 1.5 headline for players: the MLP now leads on points as well as rebounds and assists. For games the conclusion is unchanged, nothing clearly beats Elo.
+- The learning curve was regenerated with injury features. The MLP's player MAE still improves slowly with more data (pts 4.877 at 1 month to 4.835 at 8). Game Brier still does not improve with more data (statistical 0.246 to 0.255, MLP 0.247 to 0.255, baseline 0.2593). 199 test games, so the standard error is about 0.01.
+
+### What was built
+- **Injury logging** (`pipeline/injuries.py`): ESPN `/injuries`, normalized to player id, team id, status and fetch time. No commentary text is stored. Delta log plus a snapshot list, 774 B plus 73 B after the first real runs. ESPN has only Out and Day-To-Day.
+- **History backfill** (`pipeline/injury_hist.py`): the NBA official report as compiled by SportsDataverse (CC BY 4.0 on the compilation), reduced to the last report at or before the nominal lock per game and team. Covers 97.8% of cached game-teams. Name matching to ESPN ids: 96.6% of listed rows (15,577 of 16,119). Listed Out players played in 0.1% of cases, which supports the status mapping. Sizes: about 75 KB and 20 KB. Source terms are in `DATA_SOURCES.md`.
+- **Lock runs**: `--lock-check` (cheap, logs injuries, says if a game is due) and `--lock` (trains, freezes predictions with the real `lock_at`). Window: tipoff in more than 15 and at most 125 minutes. Workflow `lock.yml` runs every 30 minutes, 15:00 to 02:59 UTC, October to June, and installs PyTorch only when a game is due. The nightly run no longer makes predictions.
+- **Ledger schema 3**: adds `status`, `lock_at`, `inj_status`, `inj_out_share`. Schema 2 files are padded on read. Backfilled rows carry `lock_at` null.
+- **DNP voiding**: status "dnp" for 0 minutes or no box score. Excluded from every record and error metric, counted separately: `dnp_player_games` per model, `n_dnp_player_games` on common rows. 338 player-games in the backtest, 3 live. A limited-minutes player is graded.
+- **`limitations.json`**: built from the ledger aggregates, so the sizes are never hand typed. README written with the required sections and screenshots.
+- **Tests**: 64 pass (about 68 s locally, 56 s in CI). 25 are new: injury lookups never read after the lock, sources are never blended, features ignore the future, both learned models get identical features, dnp rules, lock window, store_fresh never replaces, limitations numbers.
+
+### GitHub Actions usage (private repo)
+Measured on 2026-12-18:
+
+| Job | Wall time | Billed |
+|---|---|---|
+| Nightly (tests, pipeline, commit) | 1 min 51 s | 2 min |
+| Lock, idle path (no game due) | 32 s | 1 min |
+| Lock, due path (adds CPU torch install and a predict) | **not measured**, estimated 1.5 to 2 min | 2 min |
+
+Estimate for a 30 day month in season (assumptions stated, not measured): 24 idle checks a day at 1 min is about 720 min. Due runs: if up to 6 a day, at most about 360 min. Nightly about 60 min. **Total about 1,100 min at most**, against 2,000 free minutes on the GitHub Free plan for private repos. I did not verify the plan limit on this account (Settings, Billing), so check it. A late or skipped schedule does not change the count, it lowers it. If the repo were public, minutes would not be limited. Idle lock runs stop in July to September. To cut the idle share, narrow the cron hours or run hourly.
+
+### Blocked or not done
+- **Cloudflare deploy**: still blocked, no live URL.
+- **Lock path in Actions**: not yet exercised with a real due game. The simulated end to end run locally froze 2 games in 14.6 s. First real check: the next game evening's lock runs. Look at `public/data/lock_runs.json`.
+- **NBA terms for the injury report**: unresolved (nba.com returned 403 to automated fetches). Raw reports are not committed.
+- **Live record**: 3 games, 135 player lines, all made by the old nightly flow (schema 2, no `lock_at`, no injury state). Under the 100 needed to claim anything. 26 games in the last 3 days started without a stored prediction, because the lock runs only began now.
+- **Scale mismatch**: injury features were measured on the official report (five statuses) and are used live on ESPN (two). Live performance may differ from the backtest.
+- **Late scratches and in-game injuries** are invisible to a frozen prediction. See `limitations.json`.
+- **The UI does not show any of this yet.** It is Phase 2. `src/lib/grading.ts` already voids rows with no actual, so DNP rows need no change there.
+
 ## Phase 1.5: model vs model (2026-12-17)
+
+> Measured **without injury features**. Phase 1.6 above has the current backtest table, which replaces the headline, the calibration bands and the learning curve below. The Phase 1.5 sections are kept as the record of that measurement.
 
 ### Headline result
 On the 2026-10-20 to 2026-12-16 walk-forward backtest (396 games, 6,143 player lines per stat), **no model clearly beats the Elo baseline on games, and the MLP does not beat the statistical model on games.** The MLP leads on player rebounds and assists. Everything else is within noise. The gaps are small.
@@ -203,7 +272,7 @@ Run against a **local preview of the production build**, not a deployed URL.
 - Headshots depend on cdn.nba.com images, which returned 200 in the check, with a silhouette fallback planned.
 
 ## Next step
-1. Push master and run the nightly workflow once by hand. Record its wall time and confirm the torch CPU install and the 39 tests pass on Python 3.12. This is the one Phase 1.5 item I could not verify.
+1. Watch the first real lock runs on the next game evening. Confirm `public/data/lock_runs.json` gets entries, that records have `lock_at` 15 to 125 minutes before tipoff, and record the due-path wall time. Then replace the estimate in the Actions usage table with that number, and check the plan's minute limit under Settings, Billing.
 2. Unblock the Cloudflare deploy (above). SPEC.md says not to start a phase until the previous one is deployed and checked.
-3. Then Phase 2: app shell, palette tokens in `tokens.css`, start screen with audio, Tonight page reading `public/data/*.json`, Versus page reading `versus.json` and `learning_curve.json`.
+3. Then Phase 2: app shell, palette tokens in `tokens.css`, start screen with audio, Tonight page reading `public/data/*.json`, Versus page reading `versus.json`, `learning_curve.json`, `ablation.json` and `limitations.json`. Show the DNP count and the "within noise" labels.
 4. Restart Claude Code here, approve the project MCP server, and run `/mcp`.
