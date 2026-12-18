@@ -21,7 +21,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from . import grading
+from . import bands, grading
 from .models import BASELINE, MODEL_IDS
 
 STATS = ("pts", "reb", "ast")
@@ -318,4 +318,5 @@ def versus(rows: list[list[Any]], min_n: int, rolling_days: int) -> dict[str, An
         "note": "Every number is on the games and player lines that all models predicted, same rows, same cutoff.",
         "summary": summary(g, p, models, min_n), "calibration": cal,
         "daily": d, "series": series(d, models, rolling_days),
+        "bands": bands.build(g, p, models, rolling_days),
     }

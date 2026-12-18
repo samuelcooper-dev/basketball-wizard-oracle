@@ -7,6 +7,8 @@ import { readStore } from '@/lib/store'
 
 const Tonight = lazy(() => import('@/pages/Tonight'))
 const Arena = lazy(() => import('@/pages/Arena'))
+const Record = lazy(() => import('@/pages/Record'))
+const Versus = lazy(() => import('@/pages/Versus'))
 const ComingSoon = lazy(() => import('@/pages/ComingSoon'))
 
 export default function App() {
@@ -18,7 +20,7 @@ export default function App() {
   return (
     <Shell>
       <Suspense fallback={<Skeleton className="h-40 w-full" />}>
-        {path === '/' || path === '/tonight' ? <Tonight /> : path === '/arena' ? <Arena /> : <ComingSoon title={route?.label ?? 'Lost page'} />}
+        {path === '/' || path === '/tonight' ? <Tonight /> : path === '/arena' ? <Arena /> : path === '/record' ? <Record /> : path === '/versus' ? <Versus /> : <ComingSoon title={route?.label ?? 'Lost page'} />}
       </Suspense>
     </Shell>
   )

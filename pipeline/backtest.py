@@ -163,14 +163,23 @@ def calibrate(f: Frames, wf: dict[str, Any], since: str, refit_days: int, cfg: d
 
 # ------------------------------------------------------------------ learning curve
 
+def _se(x: np.ndarray) -> float:
+    return float(np.std(x, ddof=1) / np.sqrt(len(x))) if len(x) > 1 else float("nan")
+
+
 def score(names: list[str], fitted: dict[str, Any], gte: pd.DataFrame, pte: pd.DataFrame) -> dict[str, Any]:
+    """Scores on a fixed test set. `se` is the standard error of each mean loss; `vs_baseline` is the paired gap
+    (model minus baseline, negative = better) with its paired standard error, so the page can say 'within noise'.
+    Player lines from one game are correlated, so the player standard errors are probably too small."""
     out: dict[str, Any] = {}
+    loss: dict[str, dict[str, np.ndarray]] = {}
     for n in names:
         m = fitted[n]
         gp = m.predict_games(gte)
         p = np.clip(gp["home_prob"].to_numpy(), 1e-4, 1 - 1e-4)
         y = gte["home_win"].to_numpy()
         pp = m.predict_players(pte)
+        loss[n] = {"brier": (p - y) ** 2, **{s: np.abs(pp[s]["pred"].to_numpy() - pte[s].to_numpy()) for s in STATS}}
         out[n] = {
             "brier": round(float(np.mean((p - y) ** 2)), 4),
             "log_loss": round(float(-np.mean(y * np.log(p) + (1 - y) * np.log(1 - p))), 4),
@@ -178,7 +187,15 @@ def score(names: list[str], fitted: dict[str, Any], gte: pd.DataFrame, pte: pd.D
             "mae": {s: round(float(np.mean(np.abs(pp[s]["pred"].to_numpy() - pte[s].to_numpy()))), 3) for s in STATS},
             "coverage": {s: round(float(np.mean((pte[s].to_numpy() >= pp[s]["low"].to_numpy()) & (pte[s].to_numpy() <= pp[s]["high"].to_numpy()))), 3)
                          for s in STATS},
+            "se": {k: round(_se(v), 5) for k, v in loss[n].items()},
         }
+    base = "baseline"
+    if base in loss:
+        for n in names:
+            if n == base:
+                continue
+            out[n]["vs_baseline"] = {k: {"diff": round(float(np.mean(loss[n][k] - loss[base][k])), 5),
+                                         "se": round(_se(loss[n][k] - loss[base][k]), 5)} for k in loss[n]}
     return out
 
 
