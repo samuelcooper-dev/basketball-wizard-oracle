@@ -13,7 +13,7 @@ export default function Shell({ children }: { children: ReactNode }) {
       <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:bg-card focus:p-2">Skip to content</a>
       <header className="sticky top-0 z-30 border-b-2 border-border bg-background/95 backdrop-blur">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 px-3 py-2">
-          <a href="/" onClick={(e) => { e.preventDefault(); navigate('/') }} className="flex items-center gap-2">
+          <a href="/" onClick={(e) => { e.preventDefault(); navigate('/') }} aria-label="Basketball Wizard: The Oracle, Tonight" className="flex items-center gap-2">
             <img src="/brand/wizard.png" alt="" width={40} height={40} className="size-10 object-contain" />
             <span className="hidden font-heading text-[10px] leading-tight text-gold sm:block">Basketball Wizard<br />The Oracle</span>
           </a>
@@ -35,7 +35,7 @@ export default function Shell({ children }: { children: ReactNode }) {
           <div className="ml-auto sm:ml-0"><MuteToggle muted={muted} /></div>
         </div>
       </header>
-      <main id="main" className="mx-auto w-full max-w-6xl flex-1 overflow-x-clip px-4 py-4">{children}</main>
+      <main id="main" className="mx-auto min-h-screen w-full max-w-6xl flex-1 overflow-x-clip px-4 py-4">{children}</main>
       <Footer />
     </div>
   )

@@ -4,7 +4,7 @@ A free NBA prediction project with a public record. It predicts game winners and
 
 Live site: **https://basketball-wizard-oracle.pages.dev** (Cloudflare Pages, deployed by GitHub Actions on every push to master).
 
-Status: the data pipeline, the models, the ledger and the first pages (start screen and Tonight) are built. The Arena, Heroes, Oracle's Record, Trials and Duel are "coming soon" pages.
+Status: the data pipeline, the models, the ledger, the start screen, Tonight and The Arena (live games) are built. The live Worker is written and tested but not yet deployed (see Known limitations). Heroes, Oracle's Record, Trials and Duel are "coming soon" pages.
 
 ## Problem
 
@@ -16,7 +16,7 @@ Most prediction sites publish picks and later quietly show only the hits. I want
 - Data: ESPN's unofficial public API for schedules, box scores and live injury status. Historical injury reports from SportsDataverse's compilation of the official NBA report (see `DATA_SOURCES.md`).
 - Automation: GitHub Actions. A nightly job ingests and grades. A lock job runs every 30 minutes on game evenings and freezes predictions. Output is JSON committed under `public/data/`.
 - Frontend: Vite, React 19, TypeScript (strict), Tailwind 4, shadcn/ui with the 8bitcn registry. One theme file (`src/styles/tokens.css`), no hand written component CSS. Hosted on Cloudflare Pages.
-- Planned, not built: a Cloudflare Worker for live scores, Supabase for the friend duel.
+- Live: a Cloudflare Worker with one Durable Object (`worker/`) relays ESPN's scoreboard and game summary under strict rate limits. Written and tested, not yet deployed. Planned, not built: Supabase for the friend duel.
 - Cost: nothing. No paid APIs, no runtime LLM calls.
 
 ## How it works
@@ -99,6 +99,36 @@ Moving from five statuses to two changed nothing material (points -0.051 and -0.
 - Idle lock check: 32 s. Full backtest of all three models plus the one-time calibration burn-in: 1,347 s locally on a laptop (MLP 370 s of fitting). The burn-in is cached in `pipeline/cache/calib_hist.csv.gz`.
 - Injury history committed: about 75 KB plus 20 KB. Live injury log: under 1 KB for a full report.
 
+## The Arena (Phase 3)
+
+Live games with a rate limited relay, a live win probability and live player projections. The page `/arena` takes `?game=<ESPN id>`.
+
+**The relay (`worker/`).** One Durable Object receives every request, so the limits hold across all viewers: at most 1 upstream request per second overall, a game or board no more than every 15 seconds, snapshots shared by all viewers with a 15 s TTL (60 s at halftime, 30 s in timeouts), a game fetched only when someone asks for it. A 429 or 403 starts an exponential backoff with no upstream calls at all, and the last good copy is served marked stale. KV holds only a last-good copy, written at most every 2 minutes per key. `LIVE_ENABLED = "false"` is the kill switch. `/api/status` serves request counts per hour and the last upstream status, `/api/probe` is what `.github/workflows/probe.yml` calls. The full rules are in SPEC.md under "Live data plan (rate limit safe)".
+
+**The page.** Scoreboard with leading and trailing state, quarter and clock, a game rail by date, a combat-log feed that follows the action and pauses when you scroll up (with a count of new plays), a live box score, a shot chart (ESPN does send shot coordinates, `coordinate.x` and `.y`), "Updated N s ago", and a stale banner when a poll fails or the relay serves an old copy. Polling is every 15 s for a live game, slower at halftime and in timeouts, off while the tab is hidden, and off when the game is not live. Play ratings are simple rules (dunk, three, and-one, steal, block, clutch, lead change), not a model, and the rules are printed on the page.
+
+**Live win probability.** A Brownian motion on the score margin: `p = Phi(margin / (sigma * sqrt(t)) + Phi^-1(p_pre) * sqrt(t / 48))`, where `t` is minutes left, `p_pre` is the headline statistical model's pre-game probability, and `sigma` is one number fitted on earlier games. It is a statistical model, not a neural network. The Python reference is `pipeline/live_eval.py` and the TypeScript copy is checked against it with golden cases (`scripts/check_live_lib.ts`).
+
+Evaluation: 200 past games from the backtest window (2026-10-20 to 2026-12-17), spread evenly across it, fetched serially at no more than 1 request per second and cached on disk (300 requests in all across two runs, all HTTP 200). 9 overtime games excluded, 191 used. `sigma` = 2.68 points per square-root minute, fitted by log loss on the earliest 114 games, then scored on the **latest 77 games (2026-11-21 to 2026-12-17)**. Brier (lower is better; 0.25 is a coin flip), with a 95% interval from resampling whole games for the gap to the pre-game number:
+
+| Game time played | Live model | Pre-game number only | Score only (no prior) | Live minus pre-game (95%) |
+|---|---|---|---|---|
+| 0 to 6 min | 0.257 | 0.269 | 0.234 | -0.012 (-0.025 to 0.000) |
+| 6 to 12 | 0.241 | 0.269 | 0.220 | -0.028 (-0.053 to -0.004) |
+| 12 to 18 | 0.232 | 0.269 | 0.215 | -0.037 (-0.076 to 0.003) |
+| 18 to 24 | 0.212 | 0.269 | 0.200 | -0.057 (-0.097 to -0.013) |
+| 24 to 30 | 0.209 | 0.269 | 0.200 | -0.060 (-0.107 to -0.012) |
+| 30 to 36 | 0.176 | 0.269 | 0.173 | -0.094 (-0.145 to -0.043) |
+| 36 to 42 | 0.115 | 0.269 | 0.112 | -0.154 (-0.205 to -0.100) |
+| 42 to 48 | 0.073 | 0.269 | 0.071 | -0.196 (-0.245 to -0.149) |
+| All states | 0.189 | 0.269 | 0.178 | |
+
+What this does and does not show: once the game is under way the score margin beats the pre-game number clearly, as it should. **The pre-game prior did not help**: with no prior at all the same model scored better in every bucket up to 30 minutes and about the same after, and the pre-game number itself scored 0.269 on this window, worse than a coin flip, so the test window was hard for the pre-game model. On the earlier 114 games the pre-game number scored 0.213. I did not tune anything on the test games. Overtime, possession, fouls and lineups are not modelled, 77 games is small, and the reliability table in `public/data/live_eval.json` shows the model overstates home leads on this sample (a stated 0.8 to 0.9 home win chance came true 68% of the time).
+
+**Live player projections.** A heuristic, not a trained model, and not evaluated. The pre-game rate (prediction divided by expected minutes) counts as 12 minutes of play and is blended with the player's rate so far; the pace is the stat so far plus that rate times the minutes still expected, capped by the game clock. Expected minutes are the player's last-10 average, because the stored pre-game record has no minutes forecast. The interval shown is the pre-game 80% interval and does not move. The page labels it "Heuristic" and says so.
+
+**Tested.** Locally, against real ESPN (the Worker under `wrangler dev`): 24 simultaneous requests produced 4 upstream requests, spaced at least 1 s apart; a 5 minute probe of the Worker returned 200 on 20 of 20 samples. Against a local mock upstream: a forced 429 produced exactly one failed upstream call, then 120 s of backoff with stale data served; the kill switch returned 503 with no upstream calls; a replayed live game polled every 15 s and grew its play list; a stale snapshot never replaced newer plays. The delay from a play to the screen is measurable (ESPN sends a wall-clock time on every play) but has not been measured, because no live game has been available since the Worker was written (see STATUS.md).
+
 ## Known limitations
 
 These are also published as `public/data/limitations.json`, which reads its sizes from the ledger.
@@ -113,18 +143,24 @@ These are also published as `public/data/limitations.json`, which reads its size
 - **Backfilled is not live.** The backtest is a replay with a nominal lock. Only predictions frozen before tipoff count toward the record.
 - **DNP predictions are voided:** 340 player-games in the backtest, 3 live so far.
 - **The NBA's terms for the injury report are unresolved.** nba.com blocked automated reading of its terms. Only thin derived status rows are committed, never the raw reports. See `DATA_SOURCES.md`.
+- **The Arena is unproven on a real live game.** The relay and page were tested against real ESPN finals and a mock live game, not a live NBA game. The Worker is not deployed yet (no workers.dev subdomain on the account), so the live site shows its offline state.
+- **Live win probability is lightly tested.** 77 held-out games, one stretch of one season, overtime excluded, the pre-game prior did not help on the sample, and possession and lineups are not modelled.
+- **Live player projections are an unevaluated heuristic.** Minutes use the last-10 average.
 - **Not betting advice. Not affiliated with, endorsed by, or sponsored by the NBA or ESPN.**
 - Models were developed on Python 3.14 locally and run on 3.12 in CI. Small numeric differences in the MLP are possible.
 
 ## Screenshots
 
-Captured with Playwright from a production build, zero console errors on every page.
+Captured with Playwright from a production build, zero console errors on every page. The Arena shots replay a finished game through a local mock upstream so it looks live: the scoreboard there combines final scores with partial plays, which a real feed would not.
 
 | | 390 px | 1440 px |
 |---|---|---|
 | Start screen | ![start 390](docs/screenshots/start-390.png) | ![start 1440](docs/screenshots/start-1440.png) |
 | Tonight, details open | ![tonight 390](docs/screenshots/tonight-390.png) | ![tonight 1440](docs/screenshots/tonight-1440.png) |
-| Coming soon page (The Arena) | ![arena 390](docs/screenshots/arena-390.png) | ![arena 1440](docs/screenshots/arena-1440.png) |
+| The Arena, replaying a live game | ![arena 390](docs/screenshots/p3-arena-live-390.png) | ![arena live](docs/screenshots/p3-arena-live-1440.png) |
+| Arena: stale banner (feed forced to fail) | | ![stale](docs/screenshots/p3-arena-stale-1440.png) |
+| Arena: projections and shot chart | | ![proj](docs/screenshots/p3-arena-projections-1440.png) ![shots](docs/screenshots/p3-arena-shotchart-1440.png) |
+| Tonight (also at `/tonight`) | ![t390](docs/screenshots/p3-tonight-390.png) | ![t1440](docs/screenshots/p3-tonight-1440.png) |
 | Live site | | ![live](docs/screenshots/live-1440.png) |
 
 ## Live link
@@ -134,6 +170,11 @@ https://basketball-wizard-oracle.pages.dev
 ## Run it
 
 ```
+# Worker (needs Node): cd worker && pnpm install && pnpm exec wrangler dev --port 8787
+# App against it: VITE_LIVE_API=http://localhost:8787 pnpm build && pnpm exec vite preview --port 4173
+# Live win probability evaluation (fetches at most 1 request per second, cached): python -m pipeline.live_eval --games 200
+# Probe: python scripts/live_probe.py --url <worker url> --minutes 5
+
 pip install torch --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements.txt pytest
 python -m pytest tests -q
