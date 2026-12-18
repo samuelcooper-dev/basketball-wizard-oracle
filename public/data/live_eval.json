@@ -1,0 +1,298 @@
+{
+ "generated_at": "2026-12-18T06:48:51+00:00",
+ "model": "Brownian motion on the score margin. p = Phi(margin / (sigma * sqrt(minutes_left)) + Phi^-1(p_pre) * sqrt(minutes_left / 48)). Not a trained neural network.",
+ "sigma_per_sqrt_min": 2.68,
+ "sigma_fit": "one number, fitted by log loss on the earlier 60% of sampled games (by date), scored on the later 40%",
+ "sample": {
+  "games_requested": 200,
+  "games_with_data": 200,
+  "overtime_games_excluded": 9,
+  "games_used": 191,
+  "train_games": 114,
+  "test_games": 77,
+  "train_dates": [
+   "2026-10-20",
+   "2026-11-21"
+  ],
+  "test_dates": [
+   "2026-11-21",
+   "2026-12-17"
+  ],
+  "pregame_source": "statistical model, calibrated, walk-forward backtest rows of the ledger (origin backfilled)"
+ },
+ "fetch": {
+  "requests": 100,
+  "from_disk_cache": 100,
+  "status_counts": {
+   "200": 100
+  },
+  "failed_games": 0,
+  "seconds": 101.3,
+  "max_rate_per_s": 1
+ },
+ "test": {
+  "n_games": 77,
+  "buckets": [
+   {
+    "label": "0 to 6 min played",
+    "elapsed_from": 0,
+    "elapsed_to": 6,
+    "brier_live": 0.2567,
+    "brier_pregame_only": 0.2689,
+    "brier_score_only": 0.2344,
+    "live_minus_pregame": -0.0122,
+    "ci95": [
+     -0.0252,
+     0.0002
+    ]
+   },
+   {
+    "label": "6 to 12 min played",
+    "elapsed_from": 6,
+    "elapsed_to": 12,
+    "brier_live": 0.2411,
+    "brier_pregame_only": 0.2689,
+    "brier_score_only": 0.2197,
+    "live_minus_pregame": -0.0278,
+    "ci95": [
+     -0.0525,
+     -0.0038
+    ]
+   },
+   {
+    "label": "12 to 18 min played",
+    "elapsed_from": 12,
+    "elapsed_to": 18,
+    "brier_live": 0.2319,
+    "brier_pregame_only": 0.2689,
+    "brier_score_only": 0.2153,
+    "live_minus_pregame": -0.037,
+    "ci95": [
+     -0.0757,
+     0.0029
+    ]
+   },
+   {
+    "label": "18 to 24 min played",
+    "elapsed_from": 18,
+    "elapsed_to": 24,
+    "brier_live": 0.2116,
+    "brier_pregame_only": 0.2689,
+    "brier_score_only": 0.1995,
+    "live_minus_pregame": -0.0573,
+    "ci95": [
+     -0.0974,
+     -0.0133
+    ]
+   },
+   {
+    "label": "24 to 30 min played",
+    "elapsed_from": 24,
+    "elapsed_to": 30,
+    "brier_live": 0.2088,
+    "brier_pregame_only": 0.2689,
+    "brier_score_only": 0.1997,
+    "live_minus_pregame": -0.0601,
+    "ci95": [
+     -0.1073,
+     -0.012
+    ]
+   },
+   {
+    "label": "30 to 36 min played",
+    "elapsed_from": 30,
+    "elapsed_to": 36,
+    "brier_live": 0.1755,
+    "brier_pregame_only": 0.2689,
+    "brier_score_only": 0.173,
+    "live_minus_pregame": -0.0935,
+    "ci95": [
+     -0.1448,
+     -0.0431
+    ]
+   },
+   {
+    "label": "36 to 42 min played",
+    "elapsed_from": 36,
+    "elapsed_to": 42,
+    "brier_live": 0.1146,
+    "brier_pregame_only": 0.2689,
+    "brier_score_only": 0.1122,
+    "live_minus_pregame": -0.1543,
+    "ci95": [
+     -0.2049,
+     -0.0999
+    ]
+   },
+   {
+    "label": "42 to 48 min played",
+    "elapsed_from": 42,
+    "elapsed_to": 48,
+    "brier_live": 0.0728,
+    "brier_pregame_only": 0.2689,
+    "brier_score_only": 0.0705,
+    "live_minus_pregame": -0.1961,
+    "ci95": [
+     -0.2447,
+     -0.1491
+    ]
+   }
+  ],
+  "checkpoints": [
+   {
+    "label": "end of Q1 (12 min)",
+    "brier_live": 0.2325,
+    "brier_pregame_only": 0.2689
+   },
+   {
+    "label": "halftime (24 min)",
+    "brier_live": 0.2067,
+    "brier_pregame_only": 0.2689
+   },
+   {
+    "label": "end of Q3 (36 min)",
+    "brier_live": 0.1306,
+    "brier_pregame_only": 0.2689
+   },
+   {
+    "label": "6 min left",
+    "brier_live": 0.1008,
+    "brier_pregame_only": 0.2689
+   },
+   {
+    "label": "2 min left",
+    "brier_live": 0.0598,
+    "brier_pregame_only": 0.2689
+   }
+  ],
+  "overall": {
+   "brier_live": 0.1891,
+   "brier_pregame_only": 0.2689,
+   "brier_score_only": 0.178
+  },
+  "reliability": [
+   {
+    "bin": "0.0-0.1",
+    "n_states": 388,
+    "mean_pred": 0.039,
+    "home_won": 0.103
+   },
+   {
+    "bin": "0.1-0.2",
+    "n_states": 321,
+    "mean_pred": 0.15,
+    "home_won": 0.165
+   },
+   {
+    "bin": "0.2-0.3",
+    "n_states": 335,
+    "mean_pred": 0.251,
+    "home_won": 0.227
+   },
+   {
+    "bin": "0.3-0.4",
+    "n_states": 364,
+    "mean_pred": 0.35,
+    "home_won": 0.343
+   },
+   {
+    "bin": "0.4-0.5",
+    "n_states": 357,
+    "mean_pred": 0.448,
+    "home_won": 0.457
+   },
+   {
+    "bin": "0.5-0.6",
+    "n_states": 371,
+    "mean_pred": 0.546,
+    "home_won": 0.442
+   },
+   {
+    "bin": "0.6-0.7",
+    "n_states": 326,
+    "mean_pred": 0.648,
+    "home_won": 0.436
+   },
+   {
+    "bin": "0.7-0.8",
+    "n_states": 293,
+    "mean_pred": 0.75,
+    "home_won": 0.608
+   },
+   {
+    "bin": "0.8-0.9",
+    "n_states": 299,
+    "mean_pred": 0.852,
+    "home_won": 0.679
+   },
+   {
+    "bin": "0.9-1.0",
+    "n_states": 642,
+    "mean_pred": 0.97,
+    "home_won": 0.91
+   }
+  ]
+ },
+ "train_overall": {
+  "brier_live": 0.1489,
+  "brier_pregame_only": 0.2126,
+  "brier_score_only": 0.1561
+ },
+ "golden": [
+  {
+   "margin": 0,
+   "minutes_left": 48,
+   "p_pre": 0.5,
+   "p": 0.5
+  },
+  {
+   "margin": 0,
+   "minutes_left": 48,
+   "p_pre": 0.7,
+   "p": 0.7
+  },
+  {
+   "margin": 5,
+   "minutes_left": 30,
+   "p_pre": 0.5,
+   "p": 0.633306
+  },
+  {
+   "margin": -8,
+   "minutes_left": 12,
+   "p_pre": 0.35,
+   "p": 0.145855
+  },
+  {
+   "margin": 10,
+   "minutes_left": 2,
+   "p_pre": 0.6,
+   "p": 0.996429
+  },
+  {
+   "margin": -1,
+   "minutes_left": 0.5,
+   "p_pre": 0.8,
+   "p": 0.329319
+  },
+  {
+   "margin": 3,
+   "minutes_left": 24,
+   "p_pre": 0.2,
+   "p": 0.356952
+  },
+  {
+   "margin": 0,
+   "minutes_left": 6,
+   "p_pre": 0.9,
+   "p": 0.674761
+  }
+ ],
+ "limitations": [
+  "Possession, fouls, the shot clock, who is on the floor and injuries are not modelled. The model sees only the score margin, the time left and the pre-game probability.",
+  "sigma is one league-wide number from a few months of one season. Pace and variance differ by team and by game.",
+  "Overtime games are excluded from the evaluation, so the numbers say nothing about games that go to overtime.",
+  "Scored on about 40% of the sample, which is a few dozen games, so the later buckets have wide intervals. The 95% intervals resample whole games.",
+  "Pre-game probabilities are the ledger's backtest rows, not live-locked predictions."
+ ]
+}
