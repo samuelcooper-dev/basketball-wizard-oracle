@@ -67,7 +67,8 @@ def run(f: Frames, since: str, refit_days: int) -> dict[str, Any]:
             "players": {s: _diff(po[s].to_numpy(), pn[s].to_numpy()) for s in PLAYER_STATS},
         }
     return {"note": "Same walk-forward backtest with and without injury features. diff = with minus without on an error "
-                    "metric, so negative means the injury features helped. verdict is 'within noise' unless |diff| > 2 paired SE.",
+                    "metric, so negative means the injury features helped. verdict is 'within noise' unless |diff| > 2 paired SE. "
+                    "Player-line SEs treat lines as independent, but lines from one game are correlated, so they are probably too small.",
             "window_from": since, "refit_days": refit_days,
             "games_scored": int(len(_game_losses(f, on, M.MODEL_IDS[0]))),
             "player_lines_scored": int(len(_player_losses(on, M.MODEL_IDS[0]))),

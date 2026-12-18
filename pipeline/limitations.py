@@ -41,7 +41,8 @@ def build(versus: dict[str, Any]) -> dict[str, Any]:
         {"id": "within_noise", "title": "Small gaps are noise",
          "text": f"A difference smaller than twice its paired standard error is labeled 'within noise'. No model is named the leader "
                  f"under {min_n} graded predictions. With {games} backtest games, most game-level gaps between the models "
-                 f"are within noise."},
+                 f"are within noise. Standard errors on player lines treat each line as independent, but lines from the same "
+                 f"game are correlated, so those standard errors are probably too small and player gaps look firmer than they are."},
         {"id": "backfilled", "title": "Backfilled results are not the live record",
          "text": f"The backtest ({games} games, {per_stat} player lines per stat, {bf.get('from')} to {bf.get('to')}) is a walk-forward "
                  f"replay with a nominal lock of 90 minutes before tipoff. It is kept apart from the live record, which counts only "
