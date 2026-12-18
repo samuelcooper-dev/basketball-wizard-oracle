@@ -1,0 +1,59 @@
+name: Deploy live Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      subdomain:
+        description: 'One time only: register this workers.dev account subdomain first (letters, digits, dashes). Leave empty if one exists.'
+        default: ''
+  push:
+    branches: [master, phase-3]
+    paths: ['worker/**', '.github/workflows/deploy-worker.yml']
+
+concurrency:
+  group: deploy-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: worker/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec tsc --noEmit
+      - name: Register workers.dev subdomain (only when asked)
+        if: inputs.subdomain != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SUBDOMAIN: ${{ inputs.subdomain }}
+        run: |
+          echo "$SUBDOMAIN" | grep -Eq '^[a-z0-9][a-z0-9-]{2,61}$' || { echo "bad subdomain"; exit 1; }
+          curl -sS -X PUT "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" \
+            --data "{\"subdomain\":\"$SUBDOMAIN\"}" | head -c 400
+      - name: Deploy
+        id: deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -o pipefail
+          pnpm exec wrangler deploy 2>&1 | tee deploy.log
+          url=$(grep -o 'https://[a-zA-Z0-9.-]*workers\.dev' deploy.log | head -1)
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Worker URL: $url" >> "$GITHUB_STEP_SUMMARY"
+      - name: Status check (one request)
+        run: |
+          sleep 5
+          curl -sS -m 15 -w "\nHTTP %{http_code}\n" "${{ steps.deploy.outputs.url }}/api/status" | head -c 800

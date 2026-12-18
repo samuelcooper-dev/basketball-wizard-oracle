@@ -1,0 +1,25 @@
+# No secrets here. The deploy workflow passes CLOUDFLARE_WORKERS_API_TOKEN and CLOUDFLARE_ACCOUNT_ID as env.
+name = "basketball-wizard-oracle-live"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[vars]
+# Comma separated list of origins that get CORS headers.
+SITE_ORIGINS = "https://basketball-wizard-oracle.pages.dev"
+# Kill switch. Set to "false" and redeploy to stop every upstream call. The Worker then answers 503.
+LIVE_ENABLED = "true"
+
+# One Durable Object holds the cache, the 1 request per second gate, the backoff and the counters,
+# so the limits hold across every viewer and every edge location.
+[[durable_objects.bindings]]
+name = "GATE"
+class_name = "Gate"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Gate"]
+
+# Last good copy only. Written at most every 2 minutes per key. Provisioned on deploy.
+[[kv_namespaces]]
+binding = "LAST_GOOD"

@@ -1,0 +1,40 @@
+name: Live probe
+
+# Calls the Worker's /api/probe every 15 seconds (never faster) and logs status, latency and staleness.
+# Run it by hand during a live game:  gh workflow run probe.yml -f minutes=60
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: 'Minutes to run (5 for a smoke test, 60 for the live game test)'
+        default: '5'
+      interval_s:
+        description: 'Seconds between probes (minimum 15)'
+        default: '15'
+      game_id:
+        description: 'Optional ESPN game id. Empty means the first live game on the board.'
+        default: ''
+      worker_url:
+        description: 'Worker base URL. Empty uses the repository variable LIVE_WORKER_URL.'
+        default: ''
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 125
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Probe
+        env:
+          URL: ${{ inputs.worker_url || vars.LIVE_WORKER_URL }}
+        run: |
+          test -n "$URL" || { echo "No worker URL. Set the LIVE_WORKER_URL repository variable or pass worker_url."; exit 1; }
+          python scripts/live_probe.py --url "$URL" --minutes "${{ inputs.minutes }}" --interval "${{ inputs.interval_s }}" --game "${{ inputs.game_id }}" --out probe.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe-csv
+          path: probe.csv
