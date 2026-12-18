@@ -1,12 +1,50 @@
-# STATUS: Phases 0, 1, 1.5 and 1.6
+# STATUS: Phase 2 (and the Phases 0 to 1.6 record below)
 
-Written 2026-12-17 (UTC dates in the CI timings are 2026-12-18). Phase 2 has not been started.
+Written 2026-12-18. Phase 3 has not been started. Live site: https://basketball-wizard-oracle.pages.dev
 
 ## Summary
-- Phase 1.6 (injury logging, lock-time predictions, DNP voiding, injury features, ablation) is done, merged to master and pushed. The nightly workflow passes on Python 3.12 (1 min 51 s) and the lock workflow ran once by hand (idle path, 32 s). **The lock path that actually freezes predictions has not run in Actions yet**, because nothing tipped off within the window when I dispatched it.
-- Phase 1.5 (statistical model, MLP, ledger redesign, Versus data) is done. Its numbers below were measured without injury features. Phase 1.6 supersedes them.
-- Phase 1 (pipeline and ledger) is done and verified in GitHub Actions.
-- Phase 0 is done **except the Cloudflare Pages deploy, which is blocked**. No live URL exists.
+- **Phase 2 is done**: model fixes (injury scale, clustered bootstrap, calibration), app shell, start screen with audio, the Tonight page, lazy loading, Lighthouse recorded.
+- **Deploy works.** The site is live on Cloudflare Pages. `deploy.yml` runs on every push to master (and after the nightly run). It no longer skips: the earlier 55 s run did a real install, build and `wrangler pages deploy`. The earlier "blocked on Cloudflare credentials" notes are removed.
+- The lock path that actually freezes predictions has still not run in Actions with a due game (see Next step). It now also applies calibration, so that is a second untested piece on the live path.
+- Only the **start screen** was measured by Lighthouse (the Tonight page sits behind the session gate). See below.
+
+## Phase 2 (2026-12-18)
+
+### A. Model fixes
+1. **Injury scale.** The official report's five statuses are collapsed onto ESPN's two (`out`; probable, questionable, doubtful and day-to-day become `day-to-day`) in `injury_hist.hist_game_states`, so training, the backtest and live runs see the same variable. Ablation re-run (397 s). The change was immaterial: statistical points -0.051 before and after, MLP points -0.090 before and -0.091 after, game Brier +0.0021/+0.0024 before and +0.0023/+0.0025 after. The window now has 399 games (a nightly run added 3), which moved the baselines by a few thousandths.
+2. **Game-clustered bootstrap** replaces the independent-lines standard errors in the ablation (whole games resampled, 4,000 resamples, 95% percentile interval, verdict "within noise" unless it excludes 0). Bootstrap SEs were 1.02 to 1.13 times the old ones, so every verdict kept its label. All six player-line gains for the two learned models exclude 0. **The weakest is statistical rebounds: -0.0066, interval -0.0131 to -0.0003**, which only just clears zero. Game Brier, log loss and margin stay within noise. The model comparison in `versus.json` still uses independent paired SEs, and `limitations.json` says so with the measured ratio.
+3. **Calibration.** Platt scaling, fitted walk-forward: for a game on date D the fit uses raw out-of-sample probabilities for games before D only (a burn-in 2026-01-01 to 2026-09-30, then the window itself as it unfolds). Platt was chosen up front for sample size, and isotonic is reported for comparison only. Raw burn-in probabilities are cached in `pipeline/cache/calib_hist.csv.gz` (24 KB). Live lock runs fit on that history plus finished live games. Ledger versions now read `logit_v1+platt` etc. Prediction records keep the raw value (`home_win_prob_raw`). Old stored predictions are untouched.
+   Reliability of the picked side at confidence 0.7 to 0.9 (about 79% claimed), won before and after:
+
+| Model | Before | After | Brier change (95%) |
+|---|---|---|---|
+| Baseline (Elo) | 64.1% of 170 | 67.2% of 186 | -0.0081 (-0.0160, -0.0005) improved |
+| Statistical | 67.4% of 187 | 69.2% of 185 | -0.0005 (-0.0017, +0.0007) within noise |
+| MLP | 68.1% of 191 | 70.9% of 175 | -0.0026 (-0.0048, -0.0005) improved |
+
+   **Reduced by 2 to 3 points, not fixed.** The 0.8 to 0.9 band improved most for Elo (68.0% to 74.4%). This is stated in `limitations.json` (item `calibration`), not hidden. Per-bin tables for every model are in `public/data/calibration.json`.
+   Consequence: with calibration the Elo baseline has the best game Brier (0.2265 vs 0.2286 statistical, 0.2278 MLP), within noise. Still no model beats Elo on games.
+4. New tests: 4 (calibration never sees the scored period, Platt shrinks and passes small samples through, five-to-two status map, clustered bootstrap is wider with correlated lines). **68 tests pass** locally (253 s).
+5. Backtest rebuild took 1,347 s locally (MLP 370 s), including the one-time burn-in.
+
+### B. UI
+- **Stack**: components from the 8bitcn registry through the shadcn MCP (card, badge, collapsible, progress, skeleton, alert, table, toggle, empty and a few spare). Theme only in `src/styles/tokens.css` (palette from CLAUDE.md, Press Start 2P for headings and numbers, Inter for tables and text, both self-hosted). No hand written component CSS: layout is Tailwind utilities, keyframes live in the tokens file. A small history API router, no router library.
+- **Shell**: wizard logo, nav (Tonight, The Arena, Heroes, Oracle's Record, Trials, Duel), mute toggle, footer with a Known limitations summary read from `limitations.json` and a README link. Only Tonight is built, the rest are tidy "coming soon" pages.
+- **Start screen**: battle banner with slow drift, embers and a rare lightning flash (all off under reduced motion), a real progress bar (banner, logo, limitations, entities and the last 8 prediction days, each counted when it settles, failures still count so it never sticks), ENTER enabled when loading ends. Music starts only on the click. `public/audio/theme.mp3` **does not exist**, because I did not have a licensed track, so the page continues silently. `public/audio/LICENSES.md` records that. Mute is remembered in `localStorage` in try/catch. It is skipped for the rest of the session once entered.
+- **Tonight**: date timeline (the schedule's days, past 3 and next 7 around today in New York), game cards with teams, local tipoff, headline statistical-model win probability, "Locked at HH:MM" or "Preliminary, not yet locked" or "Awaiting lock", details with the statistical, Elo and MLP side by side, and expandable player lines (points, rebounds, assists with the 80% interval, injury badge, DNP badge on finished games from the live ledger shard). Headshots hotlink ESPN with lazy loading and a pixel silhouette on error. Empty, loading and error states exist for the schedule, the predictions and the DNP lookup. A stale banner appears if the schedule is over 30 hours old.
+- **Record strip**: the Tonight page shows the headline model's live record and the backfilled backtest record **side by side and labeled** (live 2 to 1 over 3 games, "under 100, no verdict"). No winner is named anywhere.
+- **Headshot URL**: `https://a.espncdn.com/i/headshots/nba/players/full/{espn id}.png`. Player ids are ESPN ids, so no matching is needed. Nothing is downloaded or committed.
+
+### Checks run
+- **Console**: zero errors and zero warnings on all 6 routes at 390 and 1440 px, on a production build, including the start screen. (A run with my own request blocking shows the expected blocked-request errors, which is what the error state test needs.)
+- **Screenshots** at 390 and 1440 px of every page are in `docs/screenshots/` and were reviewed. Fixes found that way: nav clipped on mobile, pixel font leaking into card bodies, player table clipped by the card, three-column grid too narrow for the table.
+- **Error and empty states**: schedule blocked shows the alert with "Try again"; predictions blocked shows "No prophecy file" and cards without probabilities.
+- **Reduced motion**: with `prefers-reduced-motion`, no embers and no drift. **Mute** persisted in `localStorage` and survived reload. **Session skip** works (reload after ENTER goes straight to Tonight).
+- **Not done**: keyboard and contrast were not audited by a tool beyond Lighthouse accessibility 100. Audio itself was not heard (no track). The live "stale banner" is for the schedule file only, since there is no live feed until Phase 3.
+
+### Lighthouse (mobile, CLI, simulated throttling, local production build)
+Start screen only, 3 runs after the preload fix: **performance 92, 90, 92. Accessibility 100.** FCP 1.0 s, LCP 3.2 s (the wizard image, 179 KB), TBT 120 to 190 ms, CLS 0. Before the preload and fetch priority fixes: 86 to 89, LCP 3.7 s. Best practices 100 and SEO 100 in the first run. The deployed URL was not audited separately.
+- Initial JavaScript 316 KB raw, **105 KB gzip**. The Tonight page is a lazy chunk, 31 KB raw, 11 KB gzip. CSS 79 KB raw, 22 KB gzip.
 
 ## Phase 1.6: injuries, lock time, DNP (2026-12-17)
 
@@ -66,13 +104,12 @@ Measured on 2026-12-18:
 Estimate for a 30 day month in season (assumptions stated, not measured): 24 idle checks a day at 1 min is about 720 min. Due runs: if up to 6 a day, at most about 360 min. Nightly about 60 min. **Total about 1,100 min at most**, against 2,000 free minutes on the GitHub Free plan for private repos. I did not verify the plan limit on this account (Settings, Billing), so check it. A late or skipped schedule does not change the count, it lowers it. If the repo were public, minutes would not be limited. Idle lock runs stop in July to September. To cut the idle share, narrow the cron hours or run hourly.
 
 ### Blocked or not done
-- **Cloudflare deploy**: still blocked, no live URL.
 - **Lock path in Actions**: not yet exercised with a real due game. The simulated end to end run locally froze 2 games in 14.6 s. First real check: the next game evening's lock runs. Look at `public/data/lock_runs.json`.
 - **NBA terms for the injury report**: unresolved (nba.com returned 403 to automated fetches). Raw reports are not committed.
 - **Live record**: 3 games, 135 player lines, all made by the old nightly flow (schema 2, no `lock_at`, no injury state). Under the 100 needed to claim anything. 26 games in the last 3 days started without a stored prediction, because the lock runs only began now.
-- **Scale mismatch**: injury features were measured on the official report (five statuses) and are used live on ESPN (two). Live performance may differ from the backtest.
+- **Scale mismatch**: fixed in Phase 2 (both on two levels). The sources can still disagree.
 - **Late scratches and in-game injuries** are invisible to a frozen prediction. See `limitations.json`.
-- **The UI does not show any of this yet.** It is Phase 2. `src/lib/grading.ts` already voids rows with no actual, so DNP rows need no change there.
+- The UI shows locks, injury badges and DNP since Phase 2. `src/lib/grading.ts` already voids rows with no actual, so DNP rows need no change there.
 
 ## Phase 1.5: model vs model (2026-12-17)
 
@@ -253,15 +290,7 @@ Run against a **local preview of the production build**, not a deployed URL.
 
 ## What is blocked
 
-1. **Cloudflare Pages deploy. No live URL exists.**
-   - Wrangler is not logged in, there are no `CLOUDFLARE_*` env vars, and `gh secret list` is empty.
-   - The Deploy workflow "succeeded", but only by skipping. It does not count as a deploy.
-   - To unblock, do one of these:
-     - Add the GitHub secrets `CLOUDFLARE_API_TOKEN` (Pages edit permission) and `CLOUDFLARE_ACCOUNT_ID`, then re-run the Deploy workflow. It runs `wrangler pages deploy dist --project-name basketball-wizard-oracle`. The Pages project may need to be created first (`wrangler pages project create basketball-wizard-oracle`), because non-interactive CI may not create it.
-     - Or connect the repo to Cloudflare Pages in the dashboard with build command `pnpm build` and output `dist`.
-   - Unverified: the deploy workflow has never run past its secrets check, so `pnpm install --frozen-lockfile` and the wrangler step in CI are untested.
-   - pnpm 12 added a `packageManagerDependencies` block to `pnpm-lock.yaml` after I pinned `packageManager`. It is committed. If CI install complains, regenerate the lockfile.
-2. Nothing else is blocked.
+Nothing external. The Cloudflare deploy that was blocked in Phase 0 is working (see Summary).
 
 ## Caveats to keep honest
 - **Labels are earned.** Elo and the season average are statistical baselines. The `statistical` model is regression, so call it a statistical model. Only the `mlp` model is a trained neural network. Do not call anything AI. LightGBM arrives in Phase 4.
@@ -272,7 +301,6 @@ Run against a **local preview of the production build**, not a deployed URL.
 - Headshots depend on cdn.nba.com images, which returned 200 in the check, with a silhouette fallback planned.
 
 ## Next step
-1. Watch the first real lock runs on the next game evening. Confirm `public/data/lock_runs.json` gets entries, that records have `lock_at` 15 to 125 minutes before tipoff, and record the due-path wall time. Then replace the estimate in the Actions usage table with that number, and check the plan's minute limit under Settings, Billing.
-2. Unblock the Cloudflare deploy (above). SPEC.md says not to start a phase until the previous one is deployed and checked.
-3. Then Phase 2: app shell, palette tokens in `tokens.css`, start screen with audio, Tonight page reading `public/data/*.json`, Versus page reading `versus.json`, `learning_curve.json`, `ablation.json` and `limitations.json`. Show the DNP count and the "within noise" labels.
-4. Restart Claude Code here, approve the project MCP server, and run `/mcp`.
+1. Watch the first real lock runs on the next game evening. Confirm `public/data/lock_runs.json` gets entries, that records have `lock_at` 15 to 125 minutes before tipoff, that they carry `home_win_prob_raw` and a `calibration` block, and record the due-path wall time. Then replace the estimate in the Actions usage table, and check the plan's minute limit under Settings, Billing.
+2. Add a licensed `public/audio/theme.mp3` and record it in `public/audio/LICENSES.md`.
+3. Phase 3 (Worker and The Arena). Not started.

@@ -30,7 +30,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from . import aggregates, backtest, espn, grading, ingest, injuries, injury_hist, ledger, limitations, predict
+from . import aggregates, backtest, calibration, espn, grading, ingest, injuries, injury_hist, ledger, limitations, predict
 from . import models as M
 
 log = logging.getLogger("pipeline.run")
@@ -138,6 +138,13 @@ def write_entities(teams: Any, players: Any, games: list[dict[str, Any]]) -> Non
                                         "players": {str(int(k)): v for k, v in names.items()}})
 
 
+def _read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
 def write_outputs() -> dict[str, Any]:
     """accuracy.json (per model, own rows) and versus.json (all models, common rows), from the ledger only."""
     cfg = grading.load_tolerances()
@@ -153,7 +160,7 @@ def write_outputs() -> dict[str, Any]:
            "models": {m: {"game_version": M.VERSIONS[m][0], "player_version": M.VERSIONS[m][1]} for m in M.MODEL_IDS},
            **{o: aggregates.versus(rows[o], vcfg["min_graded_for_claim"], vcfg["rolling_days"]) for o in ledger.ORIGINS}}
     write_json(DATA / "versus.json", ver)
-    write_json(DATA / "limitations.json", {"generated_at": stamp, **limitations.build(ver)})
+    write_json(DATA / "limitations.json", {"generated_at": stamp, **limitations.build(ver, _read_json(DATA / "calibration.json"), _read_json(DATA / "ablation.json"))})
     ledger.write_index()
     return {"accuracy": acc, "versus": ver}
 
@@ -262,7 +269,9 @@ def run_lock() -> int:
     inj = injury_state(teams, due, lock_at)
     outs = {g["id"]: out_players(g["id"]) for g in due}
     t_pred = time.perf_counter()
-    fresh = predict.upcoming_records(teams, players, due, outs, lock_at, today.isoformat(), inj, lock_at)
+    final = teams.set_index("game_id")
+    cals = calibration.live_calibrators(calibration.load_hist(), calibration.live_history(stored, final), M.MODEL_IDS, today.isoformat())
+    fresh = predict.upcoming_records(teams, players, due, outs, lock_at, today.isoformat(), inj, lock_at, cals)
     made, added = store_fresh(stored, have, fresh)
     entry = {"lock_at": lock_at, "games": [g["id"] for g in due],
              "minutes_to_tipoff": [round(minutes_to_tipoff(g, now), 1) for g in due],
@@ -279,13 +288,21 @@ def run_lock() -> int:
 
 # ---------------------------------------------------------------- backtest
 
-def run_backtest(since: str, with_curve: bool) -> None:
+def run_backtest(since: str, with_curve: bool, refresh_calib: bool = False) -> None:
     t0 = time.perf_counter()
     teams, players = ingest.load_cache()
     inj = injury_state(teams)
     f = predict.build_frames(teams, players, inj=inj)
     refit = backtest.CONFIG["refit_days"]
     wf = backtest.walk_forward(f, since, refit)
+    cal_report = backtest.calibrate(f, wf, since, refit, backtest.CONFIG["calibration"], refresh=refresh_calib)
+    write_json(DATA / "calibration.json", {
+        "generated_at": now_utc().isoformat(), "window_from": since, "method": "platt",
+        "note": "Walk-forward Platt scaling of game win probabilities. For a game on date D the calibrator is fitted on raw "
+                "out-of-sample probabilities for games strictly before D (a burn-in period before the window, then the window itself "
+                "as it unfolds), never on the period being scored. Reliability is picked-side: confidence is max(p, 1-p) and hit "
+                "means the picked side won. Isotonic is shown for comparison only and is not used. Backtest numbers, not a live record.",
+        "models": cal_report})
     rows = backtest.ledger_rows(f, wf)
     ledger.replace_origin("backfilled", rows)
     walk_s = time.perf_counter() - t0
@@ -293,7 +310,7 @@ def run_backtest(since: str, with_curve: bool) -> None:
                             "rows": len(rows), "walk_forward_seconds": round(walk_s, 1),
                             "injury_features": True, "injury_rows": int(len(inj)),
                             "fit_seconds": {n: wf[n]["fit_seconds"] for n in M.MODEL_IDS},
-                            "versions": {n: list(M.VERSIONS[n]) for n in M.MODEL_IDS}}
+                            "versions": {n: [M.VERSIONS[n][0] + calibration.SUFFIX, M.VERSIONS[n][1]] for n in M.MODEL_IDS}}
     if with_curve:
         v = backtest.CONFIG["learning_curve"]
         lc = backtest.learning_curve(f, v["test_from"], v["test_to"], v["sizes_in_months"])
@@ -383,6 +400,7 @@ def main() -> int:
     ap.add_argument("--lock-check", action="store_true")
     ap.add_argument("--lock", action="store_true")
     ap.add_argument("--ablation", action="store_true", help="backtest with and without injury features, write ablation.json")
+    ap.add_argument("--refresh-calib", action="store_true", help="with --backtest: recompute the calibration burn-in history")
     ap.add_argument("--since", default=backtest.CONFIG["backtest_start"])
     args = ap.parse_args()
     if args.migrate_v1:
@@ -396,7 +414,7 @@ def main() -> int:
         run_ablation(args.since)
         return 0
     if args.backtest:
-        run_backtest(args.since, not args.no_curve)
+        run_backtest(args.since, not args.no_curve, args.refresh_calib)
         return 0
     return run_nightly()
 

@@ -21,7 +21,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from . import ledger
+from . import calibration, ledger
 from . import models as M
 from .features import STATS
 from .predict import Frames, fit_all, training_sets
@@ -87,6 +87,8 @@ def ledger_rows(f: Frames, wf: dict[str, Any], origin: str = "backfilled") -> li
             continue
         gv, pv = M.VERSIONS[n]
         gp = wf[n]["games"]
+        if "home_prob_raw" in gp.columns:
+            gv += calibration.SUFFIX
         for gid, prob, margin in zip(gp["game_id"], gp["home_prob"], gp["margin"]):
             r = gd.loc[gid]
             rows.append(ledger.game_row(r["date"], gid, int(r["home_id"]), int(r["away_id"]), n, gv, float(prob), float(margin),
@@ -103,6 +105,60 @@ def ledger_rows(f: Frames, wf: dict[str, Any], origin: str = "backfilled") -> li
                                               lock_at=None, inj_status=inj_st if isinstance(inj_st, str) else None,
                                               inj_out_share=float(share)))
     return rows
+
+
+# ------------------------------------------------------------------ calibration
+
+def calibrate(f: Frames, wf: dict[str, Any], since: str, refit_days: int, cfg: dict[str, Any],
+              refresh: bool = False) -> dict[str, Any]:
+    """Replace home_prob in wf with the walk-forward Platt calibrated value (raw kept as home_prob_raw).
+
+    Returns the before and after report. Burn-in raw predictions (cfg burn_in_start up to the day before `since`)
+    are computed once and cached, then reused. Nothing fitted here ever sees the date it scores."""
+    hist = calibration.load_hist()
+    end = str((pd.Timestamp(since) - pd.Timedelta(days=1)).date())
+    if refresh or hist.empty or hist["date"].min() > cfg["burn_in_start"] or hist["date"].max() < end:
+        log.info("calibration: computing burn-in raw predictions %s to %s", cfg["burn_in_start"], end)
+        bw = walk_forward(f, cfg["burn_in_start"], refit_days, end=end)
+        y_all = f.gd.set_index("game_id")["home_win"]
+        rows = []
+        for n in M.MODEL_IDS:
+            g = bw[n]["games"]
+            rows.append(pd.DataFrame({"model": n, "date": f.gd.set_index("game_id").loc[g["game_id"], "date"].to_numpy(),
+                                      "game_id": g["game_id"].astype(str).to_numpy(), "p_raw": g["home_prob"].to_numpy(),
+                                      "y": y_all.loc[g["game_id"]].to_numpy()}))
+        hist = pd.concat(rows, ignore_index=True)
+    burn = hist[hist["date"] < since]
+    gd = f.gd.set_index("game_id")
+    report: dict[str, Any] = {}
+    window_rows = []
+    for n in M.MODEL_IDS:
+        g = wf[n]["games"].copy()
+        g["date"] = gd.loc[g["game_id"], "date"].to_numpy()
+        g["y"] = gd.loc[g["game_id"], "home_win"].to_numpy()
+        g["p_raw"] = g["home_prob"].to_numpy()
+        h = burn[burn["model"] == n]
+        cal, n_fit = calibration.walk_forward(h, g, "platt")
+        iso, _ = calibration.walk_forward(h, g, "isotonic")
+        wf[n]["games"] = g.assign(home_prob_raw=g["p_raw"].to_numpy(), home_prob=cal).drop(columns=["date", "y", "p_raw"])
+        y = g["y"].to_numpy(dtype=float)
+        raw = g["p_raw"].to_numpy()
+        from .ablation import cluster_bootstrap
+        d_brier = (cal - y) ** 2 - (raw - y) ** 2
+        boot = cluster_bootstrap(d_brier, g["game_id"].to_numpy())
+        lo, hi = (float(x) for x in np.percentile(boot, [2.5, 97.5]))
+        report[n] = {
+            "n_games": int(len(g)), "burn_in_games": int(len(h)), "fit_size_first": int(n_fit.min()), "fit_size_last": int(n_fit.max()),
+            "raw": {**calibration.scores(raw, y), "reliability": calibration.reliability(raw, y)},
+            "platt": {**calibration.scores(cal, y), "reliability": calibration.reliability(cal, y)},
+            "isotonic_not_shipped": {**calibration.scores(iso, y), "reliability": calibration.reliability(iso, y)},
+            "brier_diff_platt_minus_raw": {"diff": round(float(d_brier.mean()), 5), "ci95": [round(lo, 5), round(hi, 5)],
+                                           "verdict": "within noise" if lo <= 0 <= hi else ("improved" if d_brier.mean() < 0 else "worse")},
+        }
+        window_rows.append(pd.DataFrame({"model": n, "date": g["date"].to_numpy(), "game_id": g["game_id"].astype(str).to_numpy(),
+                                         "p_raw": raw, "y": y}))
+    calibration.save_hist(pd.concat([hist] + window_rows, ignore_index=True))
+    return report
 
 
 # ------------------------------------------------------------------ learning curve
