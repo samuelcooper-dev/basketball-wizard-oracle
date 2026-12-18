@@ -1,0 +1,44 @@
+name: Deploy live Worker
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, phase-3]
+    paths: ['worker/**', '.github/workflows/deploy-worker.yml']
+
+concurrency:
+  group: deploy-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: worker/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec tsc --noEmit
+      - name: Deploy
+        id: deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -o pipefail
+          pnpm exec wrangler deploy 2>&1 | tee deploy.log
+          url=$(grep -o 'https://[a-zA-Z0-9.-]*workers\.dev' deploy.log | head -1)
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Worker URL: $url" >> "$GITHUB_STEP_SUMMARY"
+      - name: Status check (one request)
+        run: |
+          sleep 5
+          curl -sS -m 15 -w "\nHTTP %{http_code}\n" "${{ steps.deploy.outputs.url }}/api/status" | head -c 800
