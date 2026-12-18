@@ -156,7 +156,8 @@ def test_v1_migration_keeps_raw_values_and_the_backfilled_flag():
                  "win", None, None, "season_avg_v1", "backfilled", None]
     assert len(v1_game) == len(v1_player) == len(ledger.V1_COLUMNS)
     g, p = ledger.migrate_v1_rows([v1_game, v1_player], teams)
-    assert g == ["2026-10-20", "g1", "game", "win", 8, 8, 2, "baseline", "elo_v1", 0.6526, None, None, 1, 3.91, 8, "backfilled", None]
+    assert g == ["2026-10-20", "g1", "game", "win", 8, 8, 2, "baseline", "elo_v1", 0.6526, None, None, 1, 3.91, 8, "backfilled", None,
+                 None, None, None, None]
     assert p[ledger.IDX["origin"]] == "backfilled" and p[ledger.IDX["model"]] == "baseline"
     assert p[ledger.IDX["model_version"]] == "season_avg_v1"
     assert (p[ledger.IDX["pred"]], p[ledger.IDX["low"]], p[ledger.IDX["high"]], p[ledger.IDX["actual"]]) == (20.0, 15.0, 25.0, 24)

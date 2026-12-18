@@ -22,7 +22,7 @@ from scipy.stats import nbinom
 from sklearn.linear_model import LogisticRegression, PoissonRegressor, Ridge
 
 from . import elo as elo_mod
-from .design import GAME_FEATURES, MINUTES_FEATURES, PLAYER_FEATURES
+from .design import game_features, minutes_features, player_features
 from .features import STATS
 
 Z80 = 1.2815515655446004
@@ -62,6 +62,9 @@ def _interval(mean: np.ndarray, low: np.ndarray, high: np.ndarray) -> pd.DataFra
 
 class BaselineModel:
     name = BASELINE
+
+    def __init__(self, injury: bool = True) -> None:
+        self.injury = injury  # accepted for a uniform interface. The baseline never reads injury features.
 
     def fit(self, games: pd.DataFrame, players: pd.DataFrame) -> "BaselineModel":
         return self
@@ -111,18 +114,22 @@ class StatisticalModel:
     poisson_alpha: float = 0.01
     min_clip: tuple[float, float] = (4.0, 44.0)
     alpha_nb: dict[str, float] = field(default_factory=dict)
+    injury: bool = True  # Phase 1.6 injury inputs on or off. The ablation runs both on identical rows.
+
+    def __post_init__(self) -> None:
+        self.GF, self.PF, self.MF = game_features(self.injury), player_features(self.injury), minutes_features(self.injury)
 
     def fit(self, games: pd.DataFrame, players: pd.DataFrame) -> "StatisticalModel":
         if len(games):
-            self.gp = Prep().fit(games[GAME_FEATURES])
-            Xg = self.gp.transform(games[GAME_FEATURES])
+            self.gp = Prep().fit(games[self.GF])
+            Xg = self.gp.transform(games[self.GF])
             self.logit = LogisticRegression(alpha=self.l2_logit, max_iter=1000).fit(Xg, games["home_win"].astype(int))
             self.margin = Ridge(alpha=self.ridge_alpha).fit(Xg, games["margin"])
         played = players[players["min"].notna() & (players["min"] > 0)]
-        self.mp = Prep().fit(played[MINUTES_FEATURES])
-        self.minutes = Ridge(alpha=self.ridge_alpha).fit(self.mp.transform(played[MINUTES_FEATURES]), played["min"])
-        self.pp = Prep().fit(played[PLAYER_FEATURES])
-        Xp = self.pp.transform(played[PLAYER_FEATURES])
+        self.mp = Prep().fit(played[self.MF])
+        self.minutes = Ridge(alpha=self.ridge_alpha).fit(self.mp.transform(played[self.MF]), played["min"])
+        self.pp = Prep().fit(played[self.PF])
+        Xp = self.pp.transform(played[self.PF])
         pm = self._minutes(played)
         self.rate: dict[str, PoissonRegressor] = {}
         for s in STATS:
@@ -134,14 +141,14 @@ class StatisticalModel:
         return self
 
     def _minutes(self, p: pd.DataFrame) -> np.ndarray:
-        return np.clip(self.minutes.predict(self.mp.transform(p[MINUTES_FEATURES])), *self.min_clip)
+        return np.clip(self.minutes.predict(self.mp.transform(p[self.MF])), *self.min_clip)
 
     def predict_games(self, g: pd.DataFrame) -> pd.DataFrame:
-        X = self.gp.transform(g[GAME_FEATURES])
+        X = self.gp.transform(g[self.GF])
         return pd.DataFrame({"home_prob": self.logit.predict_proba(X)[:, 1], "margin": self.margin.predict(X)}, index=g.index)
 
     def predict_players(self, p: pd.DataFrame) -> dict[str, pd.DataFrame]:
-        Xp = self.pp.transform(p[PLAYER_FEATURES])
+        Xp = self.pp.transform(p[self.PF])
         pm = self._minutes(p)
         out = {}
         for s in STATS:
@@ -174,6 +181,10 @@ class MlpModel:
     dropout: float = 0.1
     batch: int = 256
     game_batch: int = 32
+    injury: bool = True
+
+    def __post_init__(self) -> None:
+        self.GF, self.PF = game_features(self.injury), player_features(self.injury)
 
     def _net(self, d_in: int, hidden: tuple[int, int], n_out: int):
         torch = _torch()
@@ -204,8 +215,8 @@ class MlpModel:
         F = torch.nn.functional
         if len(games):
             torch.manual_seed(self.seed)
-            self.gp = Prep().fit(games[GAME_FEATURES])
-            Xg = self.gp.transform(games[GAME_FEATURES])
+            self.gp = Prep().fit(games[self.GF])
+            Xg = self.gp.transform(games[self.GF])
             Yg = np.stack([games["home_win"].to_numpy(), games["margin"].to_numpy() / 12.0], axis=1)
 
             def g_loss(out, y):
@@ -218,8 +229,8 @@ class MlpModel:
 
         played = players[players["min"].notna() & (players["min"] > 0)]
         torch.manual_seed(self.seed)
-        self.pp = Prep().fit(played[PLAYER_FEATURES])
-        Xp = self.pp.transform(played[PLAYER_FEATURES])
+        self.pp = Prep().fit(played[self.PF])
+        Xp = self.pp.transform(played[self.PF])
         self.scale = np.array([played[s].mean() for s in STATS], dtype=np.float32)
         Yp = played[STATS].to_numpy(dtype=np.float32) / self.scale
 
@@ -235,13 +246,13 @@ class MlpModel:
     def predict_games(self, g: pd.DataFrame) -> pd.DataFrame:
         torch = _torch()
         with torch.no_grad():
-            out = self.gnet(torch.from_numpy(self.gp.transform(g[GAME_FEATURES]))).numpy()
+            out = self.gnet(torch.from_numpy(self.gp.transform(g[self.GF]))).numpy()
         return pd.DataFrame({"home_prob": 1.0 / (1.0 + np.exp(-out[:, 0])), "margin": out[:, 1] * 12.0}, index=g.index)
 
     def predict_players(self, p: pd.DataFrame) -> dict[str, pd.DataFrame]:
         torch = _torch()
         with torch.no_grad():
-            out = self.pnet(torch.from_numpy(self.pp.transform(p[PLAYER_FEATURES]))).numpy()
+            out = self.pnet(torch.from_numpy(self.pp.transform(p[self.PF]))).numpy()
         F = torch.nn.functional
         sigma = F.softplus(torch.from_numpy(out[:, 3:])).numpy() + 0.02
         res = {}

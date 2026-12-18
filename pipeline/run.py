@@ -3,6 +3,12 @@
     python -m pipeline.run                 # ingest, grade, predict with all three models, write public/data/*
     python -m pipeline.run --backtest      # rebuild the backfilled ledger and the learning curve (manual, not nightly)
     python -m pipeline.run --migrate-v1    # one-shot: convert schema 1 files to schema 2 (no-op when already done)
+    python -m pipeline.run --lock-check    # lock workflow, cheap: log injuries, say whether any game is due to be locked
+    python -m pipeline.run --lock          # lock workflow: freeze predictions for games tipping off within ~2 hours
+
+The nightly run ingests, grades and logs injuries. It does not make predictions. Predictions are made by the lock
+run, once per game, about 90 to 120 minutes before tipoff, with the injury report as it stands then, and the real
+lock timestamp is stored with them.
 
 Order matters: grade stored predictions BEFORE writing new ones, and never rewrite a prediction that
 already exists. Predictions are only made for games that have not tipped off. A model that is missing
@@ -14,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -21,14 +28,22 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import aggregates, backtest, espn, grading, ingest, ledger, predict
+import pandas as pd
+
+from . import aggregates, backtest, espn, grading, ingest, injuries, injury_hist, ledger, limitations, predict
 from . import models as M
 
 log = logging.getLogger("pipeline.run")
 ET = ZoneInfo("America/New_York")
 DATA = ledger.DATA
 PRED_DIR = DATA / "predictions"
-PRED_SCHEMA = 2
+PRED_SCHEMA = 3   # 3 adds lock_at, inj_out_share and players[].inj to each record; schema 2 files still load
+STAMP = "%Y-%m-%dT%H:%M:%SZ"
+# A game is locked by the first lock run that finds it tipping off within LOCK_WITHIN_MIN minutes, and never
+# later than LOCK_NOT_AFTER_MIN minutes before tipoff. With a run every 30 minutes the lock lands 90 to 120 minutes
+# out when the schedule runs on time, and later when GitHub starts a run late.
+LOCK_WITHIN_MIN = 125
+LOCK_NOT_AFTER_MIN = 15
 
 
 def now_utc() -> datetime:
@@ -62,10 +77,10 @@ def parse_game(ev: dict[str, Any], date_et: str) -> dict[str, Any] | None:
     }
 
 
-def fetch_schedule(today: date) -> tuple[list[dict[str, Any]], bool]:
+def fetch_schedule(today: date, offsets: range = range(-3, 8)) -> tuple[list[dict[str, Any]], bool]:
     games: list[dict[str, Any]] = []
     ok = True
-    for offset in range(-3, 8):
+    for offset in offsets:
         d = today + timedelta(days=offset)
         sb = espn.scoreboard(d.strftime("%Y%m%d"))
         if sb is None:
@@ -129,7 +144,7 @@ def write_outputs() -> dict[str, Any]:
     vcfg = backtest.CONFIG
     rows = {o: ledger.load(o) for o in ledger.ORIGINS}
     stamp = now_utc().isoformat()
-    note = ("Computed from the ledger files only. 'live' rows were made before tipoff by the nightly run. "
+    note = ("Computed from the ledger files only. 'live' rows were frozen before tipoff by a lock run, with the lock time stored. "
             "'backfilled' rows are a walk-forward backtest and are never mixed into the live record. "
             "Wins and losses are computed from config/tolerances.json at build time.")
     acc = {"generated_at": stamp, "note": note, "tolerances": cfg, **{o: aggregates.accuracy(rows[o], cfg) for o in ledger.ORIGINS}}
@@ -138,6 +153,7 @@ def write_outputs() -> dict[str, Any]:
            "models": {m: {"game_version": M.VERSIONS[m][0], "player_version": M.VERSIONS[m][1]} for m in M.MODEL_IDS},
            **{o: aggregates.versus(rows[o], vcfg["min_graded_for_claim"], vcfg["rolling_days"]) for o in ledger.ORIGINS}}
     write_json(DATA / "versus.json", ver)
+    write_json(DATA / "limitations.json", {"generated_at": stamp, **limitations.build(ver)})
     ledger.write_index()
     return {"accuracy": acc, "versus": ver}
 
@@ -162,12 +178,112 @@ def migrate_v1() -> None:
     ledger.write_index()
 
 
+# ---------------------------------------------------------------- injury state and storing predictions
+
+def injury_state(teams: Any, upcoming: list[dict[str, Any]] | None = None, lock_at: str | None = None) -> pd.DataFrame:
+    """Point-in-time injury state for every cached game at its nominal lock (official report if there was one, else the
+    ESPN log), plus, for the games being locked now, the ESPN log at the real lock time."""
+    log_df, snaps = injuries.load_log(), injuries.load_snapshots()
+    past = injury_hist.combined_states(teams, log_df, snaps)
+    if not upcoming:
+        return past
+    live = injuries.live_states(log_df, snaps, upcoming, lock_at or now_utc().strftime(STAMP))
+    return pd.concat([past, live], ignore_index=True) if len(live) else past
+
+
+def store_fresh(stored: dict[str, list[dict[str, Any]]], have: dict[str, dict[str, Any]],
+                fresh: list[dict[str, Any]]) -> tuple[int, int]:
+    """Write new records, and add missing models to stored ones. Nothing stored is replaced. (games made, models added)"""
+    by_date: dict[str, list[dict[str, Any]]] = {}
+    made = added = 0
+    for rec in fresh:
+        if rec["game_id"] in have:
+            added += len(predict.merge_missing_models(have[rec["game_id"]], rec))
+        else:
+            by_date.setdefault(rec["date"], []).append(rec)
+            made += 1
+    for d, new in by_date.items():
+        stored.setdefault(d, []).extend(new)
+    for d in sorted(set(by_date) | {have[r["game_id"]]["date"] for r in fresh if r["game_id"] in have}):
+        save_prediction_file(d, stored[d])
+    return made, added
+
+
+# ---------------------------------------------------------------- lock runs
+
+def minutes_to_tipoff(g: dict[str, Any], now: datetime) -> float:
+    return (pd.Timestamp(g["tipoff_utc"]) - pd.Timestamp(now)).total_seconds() / 60.0
+
+
+def lock_due(games: list[dict[str, Any]], have: dict[str, dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
+    """Games not yet started that tip off within the lock window and still need a prediction (or a model)."""
+    return [g for g in games
+            if g["state"] == "pre" and g["season_type"] in ingest.KEEP_SEASON_TYPES
+            and LOCK_NOT_AFTER_MIN < minutes_to_tipoff(g, now) <= LOCK_WITHIN_MIN
+            and (g["id"] not in have or set(M.MODEL_IDS) - set(have[g["id"]]["models"]))]
+
+
+def _lock_context(now: datetime) -> tuple[date, bool, dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    today = now.astimezone(ET).date()
+    games, ok = fetch_schedule(today, range(0, 2))
+    stored = load_prediction_files()
+    have = {r["game_id"]: r for gs in stored.values() for r in gs}
+    return today, ok, stored, have, lock_due(games, have, now)
+
+
+def _github_output(key: str, value: str) -> None:
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"{key}={value}\n")
+
+
+def run_lock_check() -> int:
+    """Cheap half hourly step: log any injury change, and say whether a lock run is needed. No model code runs."""
+    now = now_utc()
+    today, ok, _, _, due = _lock_context(now)
+    snap = injuries.snapshot_now(skip_unchanged=not due)
+    log.info("lock check: schedule_ok=%s due=%s injuries=%s", ok, [g["id"] for g in due], snap)
+    _github_output("due", "true" if due else "false")
+    return 0
+
+
+def run_lock() -> int:
+    """Freeze predictions for every game that is due. The real clock time of the run is the lock."""
+    t0 = time.perf_counter()
+    now = now_utc()
+    today, ok, stored, have, due = _lock_context(now)
+    if not due:
+        log.info("lock: nothing due")
+        return 0
+    snap = injuries.snapshot_now()
+    lock_at = now_utc().strftime(STAMP)
+    teams, players = ingest.load_cache()
+    inj = injury_state(teams, due, lock_at)
+    outs = {g["id"]: out_players(g["id"]) for g in due}
+    t_pred = time.perf_counter()
+    fresh = predict.upcoming_records(teams, players, due, outs, lock_at, today.isoformat(), inj, lock_at)
+    made, added = store_fresh(stored, have, fresh)
+    entry = {"lock_at": lock_at, "games": [g["id"] for g in due],
+             "minutes_to_tipoff": [round(minutes_to_tipoff(g, now), 1) for g in due],
+             "injury_snapshot_ok": bool(snap.get("ok")), "injuries_listed": snap.get("listed"),
+             "games_made": made, "models_added_to_stored": added,
+             "predict_seconds": round(time.perf_counter() - t_pred, 1), "runtime_s": round(time.perf_counter() - t0, 1)}
+    runs_path = DATA / "lock_runs.json"
+    runs = json.loads(runs_path.read_text())["runs"] if runs_path.exists() else []
+    write_json(runs_path, {"note": "One entry per lock run that froze at least one game. Times are real clock times.",
+                           "runs": runs + [entry]})
+    log.info("lock done: %s", entry)
+    return 0
+
+
 # ---------------------------------------------------------------- backtest
 
 def run_backtest(since: str, with_curve: bool) -> None:
     t0 = time.perf_counter()
     teams, players = ingest.load_cache()
-    f = predict.build_frames(teams, players)
+    inj = injury_state(teams)
+    f = predict.build_frames(teams, players, inj=inj)
     refit = backtest.CONFIG["refit_days"]
     wf = backtest.walk_forward(f, since, refit)
     rows = backtest.ledger_rows(f, wf)
@@ -175,6 +291,7 @@ def run_backtest(since: str, with_curve: bool) -> None:
     walk_s = time.perf_counter() - t0
     info: dict[str, Any] = {"generated_at": now_utc().isoformat(), "window_from": since, "refit_days": refit,
                             "rows": len(rows), "walk_forward_seconds": round(walk_s, 1),
+                            "injury_features": True, "injury_rows": int(len(inj)),
                             "fit_seconds": {n: wf[n]["fit_seconds"] for n in M.MODEL_IDS},
                             "versions": {n: list(M.VERSIONS[n]) for n in M.MODEL_IDS}}
     if with_curve:
@@ -185,6 +302,15 @@ def run_backtest(since: str, with_curve: bool) -> None:
     write_json(DATA / "backtest.json", info)
     write_outputs()
     log.info("backtest done in %.0fs: %s", time.perf_counter() - t0, info)
+
+
+def run_ablation(since: str) -> None:
+    from . import ablation
+    teams, players = ingest.load_cache()
+    f = predict.build_frames(teams, players, inj=injury_state(teams))
+    res = ablation.run(f, since, backtest.CONFIG["refit_days"])
+    write_json(DATA / "ablation.json", {"generated_at": now_utc().isoformat(), **res})
+    log.info("ablation done in %.0fs", res["seconds"]["total"])
 
 
 # ---------------------------------------------------------------- nightly
@@ -224,34 +350,16 @@ def run_nightly() -> int:
     meta["graded_rows_added"] = added
     log.info("ledger: %d new live rows", added)
 
-    # 4. predict games that have not tipped off. New games get all models. A stored game that lacks a model
-    #    (for example a schema 1 baseline-only record) gets the missing models added, never replaced.
-    now_key = started.strftime("%Y-%m-%dT%H:%MZ")
-    horizon = {today.isoformat(), (today + timedelta(days=1)).isoformat()}
-    open_games = [g for g in games if g["state"] == "pre" and g["date"] in horizon and g["tipoff_utc"] > now_key
-                  and g["season_type"] in ingest.KEEP_SEASON_TYPES]
-    have = {r["game_id"]: r for r in all_records}
-    need = [g for g in open_games if g["id"] not in have or set(M.MODEL_IDS) - set(have[g["id"]]["models"])]
-    made = 0
-    added_models = 0
-    t_pred = time.perf_counter()
-    if need:
-        outs = {g["id"]: out_players(g["id"]) for g in need}
-        fresh = predict.upcoming_records(teams, players, need, outs, now_utc().isoformat(), today.isoformat())
-        by_date: dict[str, list[dict[str, Any]]] = {}
-        for rec in fresh:
-            if rec["game_id"] in have:
-                added_models += len(predict.merge_missing_models(have[rec["game_id"]], rec))
-            else:
-                by_date.setdefault(rec["date"], []).append(rec)
-                made += 1
-        for d, new in by_date.items():
-            stored.setdefault(d, []).extend(new)
-        for d in sorted(set(by_date) | {have[r["game_id"]]["date"] for r in fresh if r["game_id"] in have}):
-            save_prediction_file(d, stored[d])
-    meta["predict_seconds"] = round(time.perf_counter() - t_pred, 1)
-    meta["predictions_made"] = {"games": made, "models_added_to_stored": added_models,
-                                "player_lines": sum(len(r["players"]) * 3 for r in (fresh if need else []))}
+    # 4. log the injury report (status rows only). Predictions are not made here: the lock runs freeze them
+    #    about 90 to 120 minutes before tipoff, with the report as it stands then.
+    try:
+        meta["injury_snapshot"] = injuries.snapshot_now()
+    except Exception as e:  # a failed fetch must never stop grading
+        errors.append(f"injury snapshot failed: {e!r}")
+    have = {r["game_id"] for r in all_records}
+    meta["started_without_a_locked_prediction"] = sum(
+        1 for g in games if g["state"] != "pre" and g["date"] >= (today - timedelta(days=3)).isoformat()
+        and g["season_type"] in ingest.KEEP_SEASON_TYPES and g["id"] not in have)
 
     # 5. aggregates and names, straight from the ledger files
     write_entities(teams, players, games)
@@ -262,7 +370,7 @@ def run_nightly() -> int:
     meta["finished_at"] = now_utc().isoformat()
     meta["errors"] = errors
     write_json(DATA / "meta.json", meta)
-    log.info("done in %.1fs: %s", meta["runtime_s"], {k: meta[k] for k in ("graded_rows_added", "predictions_made")})
+    log.info("done in %.1fs: %s", meta["runtime_s"], {k: meta[k] for k in ("graded_rows_added", "started_without_a_locked_prediction")})
     return 0
 
 
@@ -272,10 +380,20 @@ def main() -> int:
     ap.add_argument("--backtest", action="store_true")
     ap.add_argument("--no-curve", action="store_true", help="with --backtest: skip the learning curve")
     ap.add_argument("--migrate-v1", action="store_true")
+    ap.add_argument("--lock-check", action="store_true")
+    ap.add_argument("--lock", action="store_true")
+    ap.add_argument("--ablation", action="store_true", help="backtest with and without injury features, write ablation.json")
     ap.add_argument("--since", default=backtest.CONFIG["backtest_start"])
     args = ap.parse_args()
     if args.migrate_v1:
         migrate_v1()
+        return 0
+    if args.lock_check:
+        return run_lock_check()
+    if args.lock:
+        return run_lock()
+    if args.ablation:
+        run_ablation(args.since)
         return 0
     if args.backtest:
         run_backtest(args.since, not args.no_curve)

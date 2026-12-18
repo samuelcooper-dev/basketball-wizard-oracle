@@ -50,6 +50,20 @@ def graded_frames(rows: list[list[Any]]) -> tuple[pd.DataFrame, pd.DataFrame]:
     return g, p
 
 
+def dnp_keys(rows: list[list[Any]]) -> dict[str, set[str]]:
+    """{model: {"game|player"}} for player lines voided because the player did not play (0 minutes or no box score).
+
+    Counted on their own and never part of a record, MAE or interval coverage. A row from before schema 3 has no
+    status, so a player row with no actual counts as a dnp."""
+    from .ledger import to_frame
+    if not rows:
+        return {}
+    df = to_frame(rows)
+    d = df[(df["kind"] == "player") & ((df["status"] == "dnp") | (df["status"].isna() & df["actual"].isna()))]
+    key = d["game_id"] + "|" + d["subject_id"].astype(str)
+    return {str(m): set(k) for m, k in key.groupby(d["model"])}
+
+
 def common_rows(g: pd.DataFrame, p: pd.DataFrame, models: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Keep only games and player lines that every model in `models` predicted."""
     models = [m for m in models if m in set(g["model"]) | set(p["model"])]
@@ -127,12 +141,14 @@ def model_accuracy(g: pd.DataFrame, p: pd.DataFrame, cfg: dict[str, Any]) -> dic
 
 def accuracy(rows: list[list[Any]], cfg: dict[str, Any]) -> dict[str, Any]:
     g, p = graded_frames(rows)
+    dnp = dnp_keys(rows)
     models = {}
     for m in MODEL_IDS:
         gm, pm = g[g["model"] == m], p[p["model"] == m]
         if gm.empty and pm.empty:
             continue
         models[m] = model_accuracy(gm, pm, cfg)
+        models[m]["dnp_player_games"] = len(dnp.get(m, ()))
     dates = pd.concat([g["date"], p["date"]]) if len(g) or len(p) else pd.Series(dtype=str)
     return {"rows": len(rows), "from": dates.min() if len(dates) else None, "to": dates.max() if len(dates) else None,
             "models": models}
@@ -287,12 +303,16 @@ def versus(rows: list[list[Any]], min_n: int, rolling_days: int) -> dict[str, An
     models = [m for m in MODEL_IDS if m in set(g["model"]) | set(p["model"])]
     g, p = common_rows(g, p, models)
     if g.empty and p.empty:
-        return {"models": models, "n_games": 0, "n_player_lines": 0, "summary": None, "daily": [], "series": {}, "calibration": {}}
+        return {"models": models, "n_games": 0, "n_player_lines": 0, "n_dnp_player_games": 0, "summary": None,
+                "daily": [], "series": {}, "calibration": {}}
+    dnp = dnp_keys(rows)
+    common_dnp = set.intersection(*(dnp.get(m, set()) for m in models)) if models else set()
     cal = {m: {"bins": calibration_bins(g[g["model"] == m]["pred"], g[g["model"] == m]["actual"]),
                "confidence_bands": confidence_bands(g[g["model"] == m])} for m in models}
     d = daily(g, p, models)
     return {
         "models": models, "n_games": int(g["game_id"].nunique()), "n_player_lines": int(len(p) // max(len(models), 1)),
+        "n_dnp_player_games": len(common_dnp),
         "from": min(g["date"].min() if len(g) else "9", p["date"].min() if len(p) else "9"),
         "to": max(g["date"].max() if len(g) else "", p["date"].max() if len(p) else ""),
         "note": "Every number is on the games and player lines that all models predicted, same rows, same cutoff.",

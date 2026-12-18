@@ -48,7 +48,7 @@ def refit_blocks(dates: list[str], refit_days: int) -> list[tuple[str, list[str]
 
 
 def walk_forward(f: Frames, start: str, refit_days: int, names: list[str] | None = None,
-                 end: str | None = None) -> dict[str, dict[str, Any]]:
+                 end: str | None = None, injury: bool = True) -> dict[str, dict[str, Any]]:
     """{model: {"games": DataFrame, "players": {stat: DataFrame}, "rows_p": DataFrame}} over dates >= start."""
     names = names or M.MODEL_IDS
     dates = sorted(d for d in f.gd.loc[f.gd["home_win"].notna(), "date"].unique() if d >= start and (end is None or d <= end))
@@ -63,7 +63,7 @@ def walk_forward(f: Frames, start: str, refit_days: int, names: list[str] | None
         p_rows.append(pq)
         for n in names:
             t = time.perf_counter()
-            m = M.make(n).fit(g_tr, p_tr)
+            m = M.make(n, injury=injury).fit(g_tr, p_tr)
             fit_times[n] += time.perf_counter() - t
             g_out[n].append(m.predict_games(gq).assign(game_id=gq["game_id"].to_numpy()))
             pred = m.predict_players(pq)
@@ -94,12 +94,14 @@ def ledger_rows(f: Frames, wf: dict[str, Any], origin: str = "backfilled") -> li
         pr = wf[n]["players"]
         for s in STATS:
             d = pr[s]
-            for gid, dt, tid, oid, pid, mins, actual, pred, lo, hi in zip(
+            for gid, dt, tid, oid, pid, mins, actual, pred, lo, hi, inj_st, share in zip(
                     rows_p["game_id"], rows_p["date"], rows_p["team_id"], rows_p["opp_id"], rows_p["player_id"],
-                    rows_p["min"], rows_p[s], d["pred"], d["low"], d["high"]):
-                played = not np.isnan(mins)
+                    rows_p["min"], rows_p[s], d["pred"], d["low"], d["high"], rows_p["inj_status"], rows_p["out_share"]):
+                act = float(actual) if not np.isnan(mins) and mins > 0 else None
                 rows.append(ledger.player_row(dt, gid, int(tid), int(oid), int(pid), s, n, pv, float(pred), float(lo), float(hi),
-                                              float(actual) if played else None, origin, None))
+                                              act, origin, None, status=ledger.player_status(None if np.isnan(mins) else float(mins), act),
+                                              lock_at=None, inj_status=inj_st if isinstance(inj_st, str) else None,
+                                              inj_out_share=float(share)))
     return rows
 
 

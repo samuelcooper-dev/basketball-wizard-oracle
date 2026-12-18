@@ -1,0 +1,62 @@
+name: Lock predictions
+
+# Every 30 minutes through the NBA evening (15:00 to 02:59 UTC), October to June. Each run looks at the schedule and
+# the injury report. If a game tips off within about two hours and has no stored prediction, it trains the models and
+# freezes that game's predictions with the real lock time. Otherwise it stops after a few seconds of work and, unless the
+# injury report changed, commits nothing. GitHub may start scheduled runs late or skip them; a game that is never
+# locked simply has no live prediction (the nightly run counts these).
+on:
+  schedule:
+    - cron: "*/30 15-23,0-2 * 10-12,1-6 *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: data-writes
+  cancel-in-progress: false
+
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      # PyTorch is only needed when a game is due, so the idle path skips its 200 MB wheel.
+      - name: Install light dependencies
+        run: |
+          grep -v -i '^torch' requirements.txt > "$RUNNER_TEMP/requirements-light.txt"
+          pip install -r "$RUNNER_TEMP/requirements-light.txt"
+      - name: Check the schedule and log injuries
+        id: check
+        run: python -m pipeline.run --lock-check
+      - name: Install PyTorch (CPU) when a game is due
+        if: steps.check.outputs.due == 'true'
+        run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Freeze predictions for games tipping off soon
+        if: steps.check.outputs.due == 'true'
+        run: |
+          start=$(date +%s)
+          python -m pipeline.run --lock
+          echo "lock run wall time: $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Commit data
+        run: |
+          git config user.name "oracle-bot"
+          git config user.email "oracle-bot@users.noreply.github.com"
+          git add public/data pipeline/cache
+          if git diff --cached --quiet; then
+            echo "No data changes"
+          else
+            git commit -m "data: lock run $(date -u +%Y-%m-%dT%H:%MZ)"
+            for i in 1 2 3; do
+              git pull --rebase origin master && git push origin HEAD:master && break
+              sleep 5
+            done
+          fi

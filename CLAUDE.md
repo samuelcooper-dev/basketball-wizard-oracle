@@ -14,6 +14,9 @@ Read SPEC.md for the full plan. This file holds the rules that apply to every ta
 - **Model labels are earned.** Call something a neural network only after the MLP is trained, backtested, and scored. The site always shows the statistical model and the MLP side by side.
 - **The ledger stores raw predictions, intervals, and actuals.** Win or loss is computed at display time from `config/tolerances.json`. Never bake a tolerance into stored history.
 - **Never read or use credential files outside this repo** (wrangler config, gh tokens, SSH keys, browser profiles). Deploys use the GitHub Actions secrets only.
+- **State limitations.** Any new accuracy claim must be accompanied by the relevant limitation. Keep the Known limitations section of `README.md` and `public/data/limitations.json` current.
+- **No third-party commentary.** Do not store or republish third-party commentary text (for example ESPN injury comments). Store only status fields.
+- **README at the end of each phase.** Update `README.md` in the same format as the author's other projects: Problem, Tech Stack, How It Works, Key Technical Decisions, Results (real numbers only), Known Limitations, Screenshots (captured with Playwright into `docs/screenshots/`), and the live link.
 - **Local Python:** if 3.14 breaks LightGBM or PyTorch, pin 3.12 with uv. CI stays on 3.12.
 
 ## Stack

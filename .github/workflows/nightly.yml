@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: nightly-pipeline
+  group: data-writes
   cancel-in-progress: false
 
 jobs:
@@ -29,12 +29,12 @@ jobs:
       - run: pip install -r requirements.txt pytest
       - name: Tests (no leakage, grading rules, append-only ledger, model fairness)
         run: python -m pytest tests -q -W ignore
-      - name: Run pipeline (ingest, grade, retrain and score all three models)
+      - name: Run pipeline (ingest, grade, log injuries, refresh the record; predictions are made by the lock runs)
         run: |
           start=$(date +%s)
           python -m pipeline.run
           echo "pipeline wall time: $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
-          python -c "import json; m=json.load(open('public/data/meta.json')); print('runtime_s', m['runtime_s'], 'predict_seconds', m['predict_seconds'])" | tee -a "$GITHUB_STEP_SUMMARY"
+          python -c "import json; m=json.load(open('public/data/meta.json')); print('runtime_s', m['runtime_s'], 'started_without_a_locked_prediction', m['started_without_a_locked_prediction'])" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Commit data
         run: |
           git config user.name "oracle-bot"
@@ -44,5 +44,8 @@ jobs:
             echo "No data changes"
           else
             git commit -m "data: nightly pipeline $(date -u +%Y-%m-%d)"
-            git push origin HEAD:master
+            for i in 1 2 3; do
+              git pull --rebase origin master && git push origin HEAD:master && break
+              sleep 5
+            done
           fi

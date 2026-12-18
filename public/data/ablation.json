@@ -1,0 +1,177 @@
+{
+ "generated_at": "2026-12-18T03:47:41+00:00",
+ "note": "Same walk-forward backtest with and without injury features. diff = with minus without on an error metric, so negative means the injury features helped. verdict is 'within noise' unless |diff| > 2 paired SE. Player-line SEs treat lines as independent, but lines from one game are correlated, so they are probably too small.",
+ "window_from": "2026-10-01",
+ "refit_days": 1,
+ "games_scored": 396,
+ "player_lines_scored": 6143,
+ "seconds": {
+  "with_injury": 219.5,
+  "note": "The timer for the arm without injury features read 17,382 s because the machine's clock jumped or the machine slept during that arm. The number is not a compute time and is not reported. The with-injury arm took 219.5 s for the walk-forward of all three models."
+ },
+ "models": {
+  "baseline": {
+   "games": {
+    "brier": {
+     "n": 396,
+     "without": 0.2344,
+     "with": 0.2344,
+     "diff": 0.0,
+     "se": 0.0,
+     "verdict": "within noise"
+    },
+    "log_loss": {
+     "n": 396,
+     "without": 0.6655,
+     "with": 0.6655,
+     "diff": 0.0,
+     "se": 0.0,
+     "verdict": "within noise"
+    },
+    "margin_ae": {
+     "n": 396,
+     "without": 11.6159,
+     "with": 11.6159,
+     "diff": 0.0,
+     "se": 0.0,
+     "verdict": "within noise"
+    }
+   },
+   "players": {
+    "pts": {
+     "n": 6143,
+     "without": 5.1085,
+     "with": 5.1085,
+     "diff": 0.0,
+     "se": 0.0,
+     "verdict": "within noise"
+    },
+    "reb": {
+     "n": 6143,
+     "without": 2.009,
+     "with": 2.009,
+     "diff": 0.0,
+     "se": 0.0,
+     "verdict": "within noise"
+    },
+    "ast": {
+     "n": 6143,
+     "without": 1.5063,
+     "with": 1.5063,
+     "diff": 0.0,
+     "se": 0.0,
+     "verdict": "within noise"
+    }
+   }
+  },
+  "statistical": {
+   "games": {
+    "brier": {
+     "n": 396,
+     "without": 0.2271,
+     "with": 0.2292,
+     "diff": 0.0021,
+     "se": 0.00229,
+     "verdict": "within noise"
+    },
+    "log_loss": {
+     "n": 396,
+     "without": 0.6477,
+     "with": 0.6528,
+     "diff": 0.00508,
+     "se": 0.00567,
+     "verdict": "within noise"
+    },
+    "margin_ae": {
+     "n": 396,
+     "without": 11.7104,
+     "with": 11.6379,
+     "diff": -0.0725,
+     "se": 0.10648,
+     "verdict": "within noise"
+    }
+   },
+   "players": {
+    "pts": {
+     "n": 6143,
+     "without": 5.0752,
+     "with": 5.0242,
+     "diff": -0.05101,
+     "se": 0.01134,
+     "verdict": "helped"
+    },
+    "reb": {
+     "n": 6143,
+     "without": 1.99,
+     "with": 1.9837,
+     "diff": -0.00635,
+     "se": 0.00293,
+     "verdict": "helped"
+    },
+    "ast": {
+     "n": 6143,
+     "without": 1.509,
+     "with": 1.4984,
+     "diff": -0.01064,
+     "se": 0.00243,
+     "verdict": "helped"
+    }
+   }
+  },
+  "mlp": {
+   "games": {
+    "brier": {
+     "n": 396,
+     "without": 0.2282,
+     "with": 0.2305,
+     "diff": 0.00237,
+     "se": 0.00233,
+     "verdict": "within noise"
+    },
+    "log_loss": {
+     "n": 396,
+     "without": 0.6511,
+     "with": 0.6587,
+     "diff": 0.00761,
+     "se": 0.00625,
+     "verdict": "within noise"
+    },
+    "margin_ae": {
+     "n": 396,
+     "without": 11.7428,
+     "with": 11.6256,
+     "diff": -0.11715,
+     "se": 0.11269,
+     "verdict": "within noise"
+    }
+   },
+   "players": {
+    "pts": {
+     "n": 6143,
+     "without": 5.0505,
+     "with": 4.9605,
+     "diff": -0.08996,
+     "se": 0.01197,
+     "verdict": "helped"
+    },
+    "reb": {
+     "n": 6143,
+     "without": 1.9697,
+     "with": 1.9554,
+     "diff": -0.01433,
+     "se": 0.00348,
+     "verdict": "helped"
+    },
+    "ast": {
+     "n": 6143,
+     "without": 1.4781,
+     "with": 1.4665,
+     "diff": -0.01158,
+     "se": 0.00269,
+     "verdict": "helped"
+    }
+   }
+  }
+ },
+ "baseline_note": "The baseline (Elo and season averages) takes no injury features, so its two arms are identical by construction."
+}

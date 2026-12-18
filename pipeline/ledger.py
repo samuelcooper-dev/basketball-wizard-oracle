@@ -18,6 +18,19 @@ Columns
   low/high player: the model's own 80 percent interval (blank for games, and for baseline v1 rows a +-1 std band)
   actual   game: 1 if home won, else 0.  player: the stat line, or null if the player did not play
   margin_* game only: predicted and actual home margin
+  status   player rows: "played" or "dnp". A player who recorded 0 minutes (or is not in the final box score)
+           is "dnp": actual is null and the row is voided, never counted as a win, a loss or an error.
+           A player who played limited minutes is "played". Null for game rows and for rows made before
+           schema 3.
+  lock_at  the real timestamp at which the prediction was frozen (about 90 minutes before tipoff). Null for
+           backfilled rows (the backtest uses a nominal lock) and for rows made before the lock run existed.
+  inj_status   the player's own injury status used as a model input at the lock ("out", "day-to-day", ...), or
+               null if the player was not on the report. Player rows only.
+  inj_out_share  share of the team's minutes over its last 10 games belonging to teammates listed Out at the
+                 lock. Player rows only. Both inj_* columns are the inputs the model saw, not outcomes.
+
+Schema history: 2 = 17 columns. 3 = the four columns above appended. A schema 2 shard is read with the new
+columns padded with null, and is rewritten in the new layout the next time it is appended to.
 """
 
 from __future__ import annotations
@@ -33,13 +46,15 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "public" / "data"
 LEDGER_DIR = DATA / "ledger"
 INDEX_FILE = LEDGER_DIR / "index.json"
-SCHEMA = 2
+SCHEMA = 3
 ORIGINS = ("live", "backfilled")
 
 COLUMNS = [
     "date", "game_id", "kind", "stat", "subject_id", "team_id", "opp_id", "model", "model_version",
     "pred", "low", "high", "actual", "margin_pred", "margin_actual", "origin", "made_at",
+    "status", "lock_at", "inj_status", "inj_out_share",
 ]
+V2_COLUMN_COUNT = 17  # schema 2 layout: the first 17 columns above
 IDX = {c: i for i, c in enumerate(COLUMNS)}
 
 
@@ -53,22 +68,36 @@ def _r(x: float | None, nd: int = 2) -> float | None:
     return round(float(x), nd)
 
 
+def player_status(minutes: float | None, actual: float | None) -> str:
+    """'dnp' when the player recorded 0 minutes or has no box score line, else 'played'. Limited minutes are played."""
+    if actual is None or minutes is None or (isinstance(minutes, float) and not math.isfinite(minutes)) or minutes <= 0:
+        return "dnp"
+    return "played"
+
+
 def player_row(date: str, game_id: str, team_id: int, opp_id: int, player_id: int, stat: str, model: str,
                version: str, pred: float, low: float, high: float, actual: float | None, origin: str,
-               made_at: str | None) -> list[Any]:
+               made_at: str | None, status: str | None = None, lock_at: str | None = None,
+               inj_status: str | None = None, inj_out_share: float | None = None) -> list[Any]:
+    if status is None:
+        status = "played" if actual is not None else "dnp"
+    if status == "dnp" and actual is not None:
+        raise ValueError("a dnp row cannot carry an actual")
     return [date, str(game_id), "player", stat, int(player_id), int(team_id), int(opp_id), model, version,
-            _r(pred), _r(low), _r(high), None if actual is None else int(actual), None, None, origin, made_at]
+            _r(pred), _r(low), _r(high), None if actual is None else int(actual), None, None, origin, made_at,
+            status, lock_at, inj_status, _r(inj_out_share, 3)]
 
 
 def game_row(date: str, game_id: str, home_id: int, away_id: int, model: str, version: str, home_prob: float,
              pred_margin: float, home_score: int | None, away_score: int | None, origin: str,
-             made_at: str | None) -> list[Any]:
+             made_at: str | None, lock_at: str | None = None) -> list[Any]:
     if home_score is None or away_score is None:
         actual, m_actual = None, None
     else:
         actual, m_actual = int(home_score > away_score), int(home_score - away_score)
     return [date, str(game_id), "game", "win", int(home_id), int(home_id), int(away_id), model, version,
-            _r(home_prob, 4), None, None, actual, _r(pred_margin), m_actual, origin, made_at]
+            _r(home_prob, 4), None, None, actual, _r(pred_margin), m_actual, origin, made_at,
+            None, lock_at, None, None]
 
 
 # ---------------------------------------------------------------- storage
@@ -81,9 +110,11 @@ def _read_shard(path: Path) -> list[list[Any]]:
     if not path.exists():
         return []
     blob = json.loads(path.read_text())
-    if blob.get("columns") != COLUMNS:
+    cols = blob.get("columns")
+    if cols != COLUMNS[:len(cols or [])] or len(cols) not in (V2_COLUMN_COUNT, len(COLUMNS)):
         raise ValueError(f"{path} has a different column layout than ledger.py")
-    return blob["rows"]
+    pad = len(COLUMNS) - len(cols)
+    return [r + [None] * pad for r in blob["rows"]] if pad else blob["rows"]
 
 
 def _write_shard(origin: str, month: str, rows: list[list[Any]]) -> None:
@@ -170,7 +201,7 @@ def write_index() -> dict[str, Any]:
 
 def to_frame(rows: list[list[Any]]) -> pd.DataFrame:
     df = pd.DataFrame(rows, columns=COLUMNS)
-    for c in ("pred", "low", "high", "actual", "margin_pred", "margin_actual"):
+    for c in ("pred", "low", "high", "actual", "margin_pred", "margin_actual", "inj_out_share"):
         df[c] = pd.to_numeric(df[c], errors="coerce")
     return df
 
@@ -201,13 +232,14 @@ def migrate_v1_rows(v1_rows: list[list[Any]], teams: pd.DataFrame, model: str = 
             home, away = int(s["home_id"]), int(s["away_id"])
             out.append([r[ix["date"]], gid, "game", "win", home, home, away, model, r[ix["model"]],
                         r[ix["pred"]], None, None, r[ix["actual"]], r[ix["margin_pred"]], r[ix["margin_actual"]],
-                        r[ix["origin"]], r[ix["made_at"]]])
+                        r[ix["origin"]], r[ix["made_at"]], None, None, None, None])
         else:
             tid = int(r[ix["team_id"]])
             opp = int(s["away_id"]) if tid == int(s["home_id"]) else int(s["home_id"])
             out.append([r[ix["date"]], gid, "player", r[ix["stat"]], int(r[ix["subject_id"]]), tid, opp, model,
                         r[ix["model"]], r[ix["pred"]], r[ix["low"]], r[ix["high"]], r[ix["actual"]], None, None,
-                        r[ix["origin"]], r[ix["made_at"]]])
+                        r[ix["origin"]], r[ix["made_at"]],
+                        "played" if r[ix["actual"]] is not None else "dnp", None, None, None])
     return out
 
 
