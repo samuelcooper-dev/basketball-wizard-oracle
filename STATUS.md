@@ -50,8 +50,10 @@ Before two fixes: Tonight 65 to 66 and Arena 68 to 72, accessibility 96 and 97, 
 - **Failure case on purpose**: the feed was forced to fail (mock returns 429). Stale banners appeared for the board and the game, the last good data stayed, the nav, Tonight and the other pages worked.
 - Not done: keyboard focus order was not audited beyond Lighthouse accessibility 100 (the log is focusable and scrollable by keyboard, the rail and tabs are buttons). Reduced motion: the Arena has no animation of its own. Contrast beyond Lighthouse was not measured.
 
-### Deploy
-See the section at the end of this block once the merge is pushed.
+### Deploy (merged to master and pushed, 2026-12-18)
+- **Pages deploy succeeded** for the merge. **Deploy live Worker failed on master for the reason above (no workers.dev subdomain)**, so the Worker is not live. Master's Actions list will show that failure until the subdomain exists.
+- **Lighthouse on the deployed URL** (mobile, CLI, simulated throttling; `/tonight` and `/arena`, not the start screen): Tonight performance 85 and 94, accessibility 100, best practices 100, LCP 3.2 and 3.0 s, CLS 0.162 then 0.001. Arena performance 95 and 95, accessibility 100, LCP 2.9 s, CLS 0.001. **The deployed Arena is the offline state with no feed**, so its 95 does not describe the page with live data (the local replay measured 74 to 85).
+- Deployed pages: zero console errors or warnings at 390 and 1440 px, Tonight renders 12 game cards, the Arena says "The live feed is not connected" and the rest of the site works (`docs/screenshots/deployed-arena-*.png`).
 
 ## Summary
 - **Phase 2 is done**: model fixes (injury scale, clustered bootstrap, calibration), app shell, start screen with audio, the Tonight page, lazy loading, Lighthouse recorded.
