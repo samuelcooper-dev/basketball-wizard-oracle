@@ -1,6 +1,27 @@
-# STATUS: Phase 3 (and the Phases 0 to 2 record below)
+# STATUS: Phase 4 (and the Phases 0 to 3 record below)
 
-Written 2026-12-18. Phase 4 has not been started. Live site: https://basketball-wizard-oracle.pages.dev
+Written 2026-12-18. Phase 5 has not been started. Live site: https://basketball-wizard-oracle.pages.dev
+
+## Phase 4 summary (2026-12-18)
+
+**Built, tested locally, merged. Deployed audit is at the end of this section.** Oracle's Record (`/record`) and Versus over time (`/versus`), built from the existing data files with the shadcn chart (recharts) and 8bitcn components, theme tokens only. No LightGBM and no new models: Phase 4 here was the two pages, as briefed.
+
+### What was built
+- **Record page**: headline record per model for live and backfilled in two separate cards (W/L and a separate DNP count, per stat, from `accuracy.json`); filtered ledger view graded in the browser (filters: record, model, stat, team, date range, result; interval or percent toggle reading `accuracy.json.tolerances`, which is `config/tolerances.json` as built); all filters live in the URL and survive reload; only the needed monthly shards are fetched; no winner is named from a win rate and sub-100 samples say so. The brief named `ledger.backfilled.json`, which no longer exists (it was sharded in Phase 1.5): the page reads `ledger/index.json` and the shards.
+- **Versus page**: who-is-ahead table with labels, rolling MAE and Brier per model with bands, gap to baseline with a paired band, learning curve with standard errors, calibration per model, methods panel.
+- **Pipeline additions**: `pipeline/bands.py` (game-clustered bootstrap per rolling window, 2,000 resamples, fixed seed, common rows, per-model band and paired gap to the baseline) wired into `versus.json` under `bands`; `score()` now stores standard errors and a paired gap to the baseline; new `--learning-curve` flag re-runs only that file; one new limitation item (`rolling_windows`).
+- The brief said "uncertainty bands from the game-clustered bootstrap". `versus.json` had none, so I generated them. The learning curve had no standard errors, so I re-ran it (19 s). **The re-run moved MLP numbers by up to 0.002 Brier** (not bit-for-bit repeatable), so the Phase 1.5/1.6 learning curve tables below are slightly out of date; the file is the truth.
+
+### What it shows (all from the data files)
+- Rolling gap to baseline, windows of at least 20 games (53 windows): MLP clear of zero and better on points in 51, rebounds 45, assists 38; statistical 16, 11, 4; game Brier 0 (MLP) and 1 (statistical; in that one window it was worse than Elo, not better). Overlapping windows, so not independent.
+- Learning curve: every gap to the baseline within noise at every size.
+- Calibration at 70 to 90%: before scaling 64.1% / 67.4% / 68.1% right (baseline / statistical / MLP), after 67.2% / 69.2% / 70.9%, against about 79% claimed.
+
+### Checks
+- **Tests**: 79 Python tests pass (4 new in `tests/test_bands.py`: band contains the point and is deterministic, identical models give zero gap and are within noise, a constant shift is clear of zero, the window rule matches the series). `scripts/check_record_lib.ts` passes: the browser's grading matches `accuracy.json` for 2 origins x 2 tolerance modes x 3 models x games and 3 stats plus DNP counts, URL state round trips, junk falls back to defaults. `tsc` clean, oxlint only the old warnings plus one fast refresh warning.
+- **Console**: zero errors and warnings on `/record` and `/versus` at 390 and 1440 px (Playwright, production build), no horizontal overflow, UI filter clicks update the URL and a reload restores the view. Screenshots `docs/screenshots/p4-*`, reviewed. Fixes found by review: pixel font leaking into card bodies and tables, a long badge widening a whole card at 390 px (fixed with `min-w-0` and plain text), baseline colour clashing with the MLP, early windows with huge bands flattening the charts (windows under 20 games now not drawn), margin MAE shown to 4 places.
+- **Lighthouse, local production build** (mobile, CLI, simulated throttling, headless): Record performance 70, 71, accessibility 100, best practices 100, LCP 4.2 s, CLS 0.001, TBT 600 to 650 ms. Versus performance 65 to 67, accessibility 100, best practices 100, LCP 4.3 s, CLS 0, TBT 750 to 880 ms. **These are lower than the Phase 3 table, but the untouched Tonight page measured 67 to 70 on the same machine in the same session (82 to 88 before), so most of the drop is the machine.** Before fixes: Record 47 to 53 (CLS 0.32 from a short skeleton), Versus 33 to 67 (all charts rendered at once; a Lighthouse run while the test suite was running scored 33, discarded). Fixes: tall loading skeletons, charts lazy loaded by viewport in a separate 110 KB gzip chunk. I did not chase the remaining main-thread time (style and layout of the pixel borders, React render).
+- Not done: keyboard order and contrast beyond Lighthouse accessibility 100; the stale-file banner on these pages (an error shows an alert, but there is no "file is old" banner for `accuracy.json`/`versus.json` beyond printing the generated timestamp in the methods panel).
 
 ## Phase 3 summary (2026-12-18)
 
@@ -357,4 +378,4 @@ Nothing external. The Cloudflare deploy that was blocked in Phase 0 is working (
 1. Watch the first real lock runs on the next game evening. Confirm `public/data/lock_runs.json` gets entries, that records have `lock_at` 15 to 125 minutes before tipoff, that they carry `home_win_prob_raw` and a `calibration` block, and record the due-path wall time. Then replace the estimate in the Actions usage table, and check the plan's minute limit under Settings, Billing.
 2. Add a licensed `public/audio/theme.mp3` and record it in `public/audio/LICENSES.md`.
 3. Phase 3 follow-ups: register the workers.dev subdomain, deploy the Worker, run the 1 hour probe in a live game, measure play-to-screen delay and the cache hit rate, then update the README results.
-4. Phase 4 (LightGBM, Oracle's Record, evaluated live projections). Not started.
+4. Phase 5 (Hero pages). LightGBM and evaluated live projections were not part of this Phase 4 (pages only); decide whether they still belong in the plan.

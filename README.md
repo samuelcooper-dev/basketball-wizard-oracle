@@ -4,7 +4,7 @@ A free NBA prediction project with a public record. It predicts game winners and
 
 Live site: **https://basketball-wizard-oracle.pages.dev** (Cloudflare Pages, deployed by GitHub Actions on every push to master).
 
-Status: the data pipeline, the models, the ledger, the start screen, Tonight and The Arena (live games) are built. The live Worker is written and tested but not yet deployed (see Known limitations). Heroes, Oracle's Record, Trials and Duel are "coming soon" pages.
+Status: the data pipeline, the models, the ledger, the start screen, Tonight, The Arena (live games), Oracle's Record (`/record`) and Versus over time (`/versus`) are built. The live Worker is written and tested but not yet deployed (see Known limitations). Heroes, Trials and Duel are "coming soon" pages.
 
 ## Problem
 
@@ -129,6 +129,27 @@ What this does and does not show: once the game is under way the score margin be
 
 **Tested.** Locally, against real ESPN (the Worker under `wrangler dev`): 24 simultaneous requests produced 4 upstream requests, spaced at least 1 s apart; a 5 minute probe of the Worker returned 200 on 20 of 20 samples. Against a local mock upstream: a forced 429 produced exactly one failed upstream call, then 120 s of backoff with stale data served; the kill switch returned 503 with no upstream calls; a replayed live game polled every 15 s and grew its play list; a stale snapshot never replaced newer plays. The delay from a play to the screen is measurable (ESPN sends a wall-clock time on every play) but has not been measured, because no live game has been available since the Worker was written (see STATUS.md).
 
+## Oracle's Record and Versus (Phase 4)
+
+**Oracle's Record** (`/record`). A headline record per model (baseline, statistical, MLP) for the live ledger and, in a separate card, the backfilled backtest. They are never summed. Each shows game picks and points, rebounds and assists as wins, losses and a separate DNP count. Below it, a filtered view grades the ledger rows in the browser from the stored prediction, interval and actual, with filters for record (live or backfilled), model, stat, team, date range and result, plus a tolerance toggle (interval or percent) that reads the rules from `config/tolerances.json` through `accuracy.json`. Every filter is in the address (`/record?origin=backfilled&stat=pts&tol=percent&model=baseline,mlp`), so a view can be shared, and a bare `/record` is the default. Only the monthly ledger shards a date range needs are fetched. The result filter narrows the list of results and not the counts, so a Wins filter cannot fake a perfect record. No winner is named from a win rate: under 100 graded predictions it says so, and in interval mode the player win rate is the interval coverage, about 80% by design.
+
+**Versus over time** (`/versus`). Who is ahead per metric with the paired-gap label; rolling error per model (14 game dates) with 95% bands from a game-clustered bootstrap (`pipeline/bands.py`, 2,000 resamples of whole games, seed fixed, same rows for every model); the gap to the baseline with its own paired band, where a band across zero is "within noise"; a learning curve of error against months of training data with the paired standard error stored per point; a calibration chart per model (raw and as shipped) with the 70 to 90% band marked, and the sentence about it generated from `calibration.json`. The methods panel (DNP voiding, lock time, no confirmed lineups, Elo within noise) is built from `limitations.json` and `versus.json`; no number in it is typed in the page.
+
+**What the data says** (backtest, 2026-10-20 to 2026-12-17, 399 games, rolling windows of at least 20 games, 53 windows):
+
+| Metric | Statistical vs baseline: windows clear of zero | MLP vs baseline: windows clear of zero |
+|---|---|---|
+| Points MAE | 16 of 53 (all better) | 51 of 53 (all better) |
+| Rebounds MAE | 11 of 53 (all better) | 45 of 53 (all better) |
+| Assists MAE | 4 of 53 (all better) | 38 of 53 (all better) |
+| Game Brier | 1 of 53 | 0 of 53 |
+
+Game Brier: no model is clearly ahead of Elo, and the MLP never is. The windows overlap, so a run of clear windows is one finding repeated, not 51 independent ones. The MLP's lead on points narrows through December (the gap to the baseline in the last windows is small). Learning curve (fixed test set, 199 games): every gap to the baseline is within noise at every training size, for both learned models, including the one-month fits that look best. Calibration: at 70 to 90% stated confidence the picked side won 64.1% of 170 (baseline), 67.4% of 187 (statistical) and 68.1% of 191 (MLP) games before scaling, and 67.2%, 69.2% and 70.9% as shipped, against about 79% claimed.
+
+**Phase 4 limitations.** Overlapping windows are not independent. Player-line bands treat only whole games as units, which is right for correlation inside a game but not across a team's nights. Windows under 20 games are not drawn. The learning curve test set is 199 games, and its player standard errors treat lines as independent. The learning curve was re-run to add standard errors and the MLP numbers moved by up to 0.002 Brier from the previous run (training is not bit-for-bit repeatable). The team filter on game picks matches either side of the game, while the per-team table in `accuracy.json` uses the home team only. The live record is 3 games, so nothing on either page is a live verdict.
+
+**Page performance** (Lighthouse mobile, local production build, simulated throttling, headless Chrome). Record: performance 70 to 71, accessibility 100, best practices 100, CLS 0.001, LCP 4.2 s, TBT about 600 ms. Versus: performance 65 to 67, accessibility 100, best practices 100, CLS 0, LCP 4.3 s, TBT 750 to 880 ms. The charts library is its own 110 KB gzip chunk loaded only when a chart nears the viewport. The Tonight page, which was not touched, scored 67 to 70 on the same machine in the same session (it scored 82 to 88 in Phase 3), so the machine is slower today and these numbers are not comparable with the older table.
+
 ## Known limitations
 
 These are also published as `public/data/limitations.json`, which reads its sizes from the ledger.
@@ -146,6 +167,7 @@ These are also published as `public/data/limitations.json`, which reads its size
 - **The Arena is unproven on a real live game.** The relay and page were tested against real ESPN finals and a mock live game, not a live NBA game. The Worker is not deployed yet (no workers.dev subdomain on the account), so the live site shows its offline state.
 - **Live win probability is lightly tested.** 77 held-out games, one stretch of one season, overtime excluded, the pre-game prior did not help on the sample, and possession and lineups are not modelled.
 - **Live player projections are an unevaluated heuristic.** Minutes use the last-10 average.
+- **The Record and Versus pages are backtest evidence.** The live record has 3 games. Overlapping rolling windows are not independent, and the learning-curve and player standard errors are probably somewhat too small. See the Phase 4 section.
 - **Not betting advice. Not affiliated with, endorsed by, or sponsored by the NBA or ESPN.**
 - Models were developed on Python 3.14 locally and run on 3.12 in CI. Small numeric differences in the MLP are possible.
 
@@ -161,6 +183,8 @@ Captured with Playwright from a production build, zero console errors on every p
 | Arena: stale banner (feed forced to fail) | | ![stale](docs/screenshots/p3-arena-stale-1440.png) |
 | Arena: projections and shot chart | | ![proj](docs/screenshots/p3-arena-projections-1440.png) ![shots](docs/screenshots/p3-arena-shotchart-1440.png) |
 | Tonight (also at `/tonight`) | ![t390](docs/screenshots/p3-tonight-390.png) | ![t1440](docs/screenshots/p3-tonight-1440.png) |
+| Oracle's Record (filtered by URL) | ![r390](docs/screenshots/p4-record-390.png) | ![r1440](docs/screenshots/p4-record-1440.png) |
+| Versus over time | ![v390](docs/screenshots/p4-versus-390.png) | ![v1440](docs/screenshots/p4-versus-1440.png) |
 | Live site | | ![live](docs/screenshots/live-1440.png) |
 
 ## Live link
@@ -170,6 +194,8 @@ https://basketball-wizard-oracle.pages.dev
 ## Run it
 
 ```
+# Record helpers check: pnpm dlx tsx --tsconfig tsconfig.app.json scripts/check_record_lib.ts
+# Re-run only the learning curve: python -m pipeline.run --learning-curve
 # Worker (needs Node): cd worker && pnpm install && pnpm exec wrangler dev --port 8787
 # App against it: VITE_LIVE_API=http://localhost:8787 pnpm build && pnpm exec vite preview --port 4173
 # Live win probability evaluation (fetches at most 1 request per second, cached): python -m pipeline.live_eval --games 200

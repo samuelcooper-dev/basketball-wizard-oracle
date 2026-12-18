@@ -321,6 +321,17 @@ def run_backtest(since: str, with_curve: bool, refresh_calib: bool = False) -> N
     log.info("backtest done in %.0fs: %s", time.perf_counter() - t0, info)
 
 
+def run_learning_curve() -> None:
+    """Re-run only the learning curve (the backtest ledger is untouched)."""
+    t0 = time.perf_counter()
+    teams, players = ingest.load_cache()
+    f = predict.build_frames(teams, players, inj=injury_state(teams))
+    v = backtest.CONFIG["learning_curve"]
+    lc = backtest.learning_curve(f, v["test_from"], v["test_to"], v["sizes_in_months"])
+    write_json(DATA / "learning_curve.json", {"generated_at": now_utc().isoformat(), **lc})
+    log.info("learning curve done in %.0fs", time.perf_counter() - t0)
+
+
 def run_ablation(since: str) -> None:
     from . import ablation
     teams, players = ingest.load_cache()
@@ -396,6 +407,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--backtest", action="store_true")
     ap.add_argument("--no-curve", action="store_true", help="with --backtest: skip the learning curve")
+    ap.add_argument("--learning-curve", action="store_true", help="re-run only the learning curve")
     ap.add_argument("--migrate-v1", action="store_true")
     ap.add_argument("--lock-check", action="store_true")
     ap.add_argument("--lock", action="store_true")
@@ -410,6 +422,9 @@ def main() -> int:
         return run_lock_check()
     if args.lock:
         return run_lock()
+    if args.learning_curve:
+        run_learning_curve()
+        return 0
     if args.ablation:
         run_ablation(args.since)
         return 0

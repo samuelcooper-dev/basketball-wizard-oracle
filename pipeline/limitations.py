@@ -42,6 +42,10 @@ def _live_items() -> list[dict[str, Any]]:
         {"id": "live_projection", "title": "Live player projections are a heuristic",
          "text": "The pace shown for each player blends the pre-game line with their rate so far. It is a rule of thumb, not a trained model, and it has "
                  "not been evaluated. Minutes use the last-10 average because the stored pre-game record has no minutes forecast."},
+        {"id": "rolling_windows", "title": "Rolling bands overlap and the sample is short",
+         "text": "Rolling comparisons use overlapping windows of game dates, so neighbouring points are not independent and a run of clear windows is one "
+                 "finding seen many times. Bands resample whole games, which handles correlation inside a game but not across a team's nights. "
+                 "Windows under 20 games are not drawn. The learning curve uses one fixed test set, and its player standard errors treat lines as independent."},
         {"id": "live_feed", "title": "The live feed is unofficial and can lag or stop",
          "text": "Live scores and plays come from ESPN's unofficial feed through a rate limited relay (one upstream request per second at most, a game "
                  "no more than every 15 seconds). The page says when the data is stale. The delay from a play to the screen has not yet been measured "
