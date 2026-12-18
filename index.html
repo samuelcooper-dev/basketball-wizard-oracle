@@ -5,8 +5,15 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="A free dark fantasy NBA oracle. Model predictions for games and player stat lines, with a public record of every win and loss." />
-    <link rel="preload" as="image" href="/brand/battle-banner.webp" type="image/webp" fetchpriority="high" />
-    <link rel="preload" as="image" href="/brand/wizard.png" fetchpriority="high" />
+    <script>
+      // Preload the start screen art only where the start screen shows (the front door), not on deep links.
+      if (location.pathname === '/') {
+        for (const [href, type] of [['/brand/battle-banner.webp', 'image/webp'], ['/brand/wizard.png', '']]) {
+          const l = document.createElement('link'); l.rel = 'preload'; l.as = 'image'; l.href = href; if (type) l.type = type; l.fetchPriority = 'high'
+          document.head.appendChild(l)
+        }
+      }
+    </script>
     <title>Basketball Wizard: The Oracle</title>
   </head>
   <body>

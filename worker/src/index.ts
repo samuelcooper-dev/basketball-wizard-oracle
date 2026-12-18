@@ -82,6 +82,10 @@ export class Gate extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       const saved = await ctx.storage.get<Persist>('state')
       if (saved) this.p = { ...this.p, ...saved }
+      // Idle objects are evicted and lose memory. Snapshots are kept in the object's own storage so a cold start can reuse a fresh one.
+      const old = await ctx.storage.list<Snap>({ prefix: 'snap:' })
+      const drop = [...old.entries()].filter(([, v]) => Date.now() - v.at > 86_400_000).map(([k]) => k)
+      if (drop.length) await ctx.storage.delete(drop)
     })
   }
 
@@ -157,15 +161,20 @@ export class Gate extends DurableObject<Env> {
       const oldest = [...this.mem.entries()].sort((a, b) => a[1].at - b[1].at)[0]
       if (oldest) this.mem.delete(oldest[0])
     }
+    if (!m) {
+      const saved = await this.ctx.storage.get<Snap>(`snap:${key}`)
+      if (saved && Date.now() - saved.at < saved.ttl) { this.mem.set(key, saved); h.hit++; return { snap: saved, stale: false, from: 'cache', reason: '' } }
+    }
     let pending = this.inflight.get(key)
     if (!pending) {
       pending = this.enqueue(kind, key, url).finally(() => this.inflight.delete(key))
       this.inflight.set(key, pending)
     }
+    const fetchedBefore = this.p.lastFetch[key]
     await pending
     const after = this.mem.get(key)
     const t = Date.now()
-    if (after && t - after.at < after.ttl) return { snap: after, stale: false, from: 'upstream', reason: '' }
+    if (after && t - after.at < after.ttl) return { snap: after, stale: false, from: this.p.lastFetch[key] !== fetchedBefore ? 'upstream' : 'cache', reason: '' }
     return this.lastGood(key, this.p.backoffUntil > t ? 'backoff' : 'upstream-unavailable', after)
   }
 
@@ -230,6 +239,7 @@ export class Gate extends DurableObject<Env> {
         const ttl = kind === 'game' ? gameTtlMs(data as any) : scoreboardTtlMs(data as any)
         const snap: Snap = { at: Date.now(), ttl, data, status: 200 }
         this.mem.set(key, snap)
+        await this.ctx.storage.put(`snap:${key}`, snap)
         await this.maybeKv(key, snap)
       } else if (status === 404) {
         h.s404++

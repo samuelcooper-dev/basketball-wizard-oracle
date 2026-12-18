@@ -5,6 +5,8 @@ ledger aggregates passed in, never typed.
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 from .features import STATS
@@ -22,6 +24,29 @@ def _noise_tail(ab: dict[str, Any] | None) -> str:
     return (base + f" In the injury ablation a game-clustered bootstrap gave player-line standard errors {min(ratios):.2f} to "
             f"{max(ratios):.2f} times the independent ones, so the effect is real but the intervals are a bit wider. "
             f"The ablation labels use the bootstrap.")
+
+
+def _live_items() -> list[dict[str, Any]]:
+    f = Path(__file__).resolve().parent.parent / "public" / "data" / "live_eval.json"
+    try:
+        ev = json.loads(f.read_text())
+        o, n = ev["test"]["overall"], ev["sample"]["test_games"]
+    except (OSError, KeyError, ValueError):
+        return []
+    return [
+        {"id": "live_winprob", "title": "Live win probability is lightly tested",
+         "text": f"It uses only the score margin, the time left and the pre-game probability. It was scored on {n} past games it was not fitted on "
+                 f"(mean Brier {o['brier_live']:.3f} against {o['brier_pregame_only']:.3f} for the pre-game number alone and "
+                 f"{o['brier_score_only']:.3f} with no pre-game prior, so the prior did not help on that sample). Overtime games were excluded, "
+                 f"and possession, fouls and lineups are not modelled."},
+        {"id": "live_projection", "title": "Live player projections are a heuristic",
+         "text": "The pace shown for each player blends the pre-game line with their rate so far. It is a rule of thumb, not a trained model, and it has "
+                 "not been evaluated. Minutes use the last-10 average because the stored pre-game record has no minutes forecast."},
+        {"id": "live_feed", "title": "The live feed is unofficial and can lag or stop",
+         "text": "Live scores and plays come from ESPN's unofficial feed through a rate limited relay (one upstream request per second at most, a game "
+                 "no more than every 15 seconds). The page says when the data is stale. The delay from a play to the screen has not yet been measured "
+                 "on a real live game."},
+    ]
 
 
 def _calibration_item(cal: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -82,6 +107,7 @@ def build(versus: dict[str, Any], calibration: dict[str, Any] | None = None, abl
                  f"({dnp_bf} player-games in the backtest, {dnp_live} live). This keeps records and error metrics about players who "
                  f"played, and it also means the Oracle is never penalized for a scratch it could not see."},
         *_calibration_item(calibration),
+        *_live_items(),
         {"id": "not_advice", "title": "Not betting advice, not affiliated",
          "text": "These are statistical predictions for entertainment and analysis. They are not betting advice. This project is not "
                  "affiliated with, endorsed by, or sponsored by the NBA or ESPN."},

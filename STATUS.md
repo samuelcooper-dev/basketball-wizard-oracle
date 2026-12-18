@@ -1,6 +1,57 @@
-# STATUS: Phase 2 (and the Phases 0 to 1.6 record below)
+# STATUS: Phase 3 (and the Phases 0 to 2 record below)
 
-Written 2026-12-18. Phase 3 has not been started. Live site: https://basketball-wizard-oracle.pages.dev
+Written 2026-12-18. Phase 4 has not been started. Live site: https://basketball-wizard-oracle.pages.dev
+
+## Phase 3 summary (2026-12-18)
+
+**Built and tested locally. Not fully deployed: one owner action is needed.**
+
+### Blocked: the live Worker is not deployed (owner action, about 1 minute)
+`deploy-worker.yml` authenticates with `CLOUDFLARE_WORKERS_API_TOKEN` and reaches the account, then stops with "You need to register a workers.dev subdomain". Picking a public account-wide subdomain name is your decision, so I did not choose one. Either:
+1. Register it in the Cloudflare dashboard (Workers and Pages, then onboarding), or
+2. `gh workflow run deploy-worker.yml -f subdomain=<your-name>` (registers it with the token, then deploys).
+Then: take the Worker URL from the run summary (`https://basketball-wizard-oracle-live.<your-name>.workers.dev`), set it as the repository variable `LIVE_WORKER_URL` and as `VITE_LIVE_API` for the Pages build (or edit `src/lib/liveConfig.ts`), and push. The Worker also needs its KV namespace: `wrangler.toml` declares `LAST_GOOD` without an id and relies on wrangler's automatic provisioning on deploy. **That has not been exercised on Cloudflare**, so if the deploy complains about the KV binding or the token's KV permission, check the token scopes (Workers Scripts edit, Workers KV Storage edit). Until then the deployed Arena shows the offline state ("The live feed is not connected"), which is the correct honest state, and Tonight is unaffected.
+
+### What works (verified)
+- **Worker** (`worker/`): one Durable Object holds the cache, the 1 req/s queue, the backoff, the counters. Verified locally under `wrangler dev` against real ESPN: 24 simultaneous requests gave 4 upstream calls at 0.35 s, 1.27 s and 2.2 s (at least 1 s apart). `tsc` clean. CORS only for the origins in `SITE_ORIGINS` (an unlisted origin gets no CORS header). Bad ids and dates get 400 or 404.
+- **Failure handling** (against a local mock upstream, not ESPN): a forced 429 gave one failed upstream call, then a 120 s backoff with zero further upstream calls while stale data was served from memory or KV; the kill switch (`LIVE_ENABLED=false`) answered 503 on every endpoint with zero upstream calls. A 403 takes the same path as a 429 in the code but was not run separately.
+- **A real bug found by testing, fixed**: an idle Durable Object lost its memory, so a board with a 10 minute TTL was refetched every 30 s. Snapshots are now also kept in the object's own storage and reused if fresh.
+- **The Arena** (`/arena`, also deep links skip the start screen): replayed a finished game through a mock that serves it as live. Polling held at about 15 s spacing, plays grew, the log followed the action, scrolling up paused it ("10 new, resume"), a forced upstream failure produced the stale banner while the rest of the page kept working, and an older relay copy no longer wipes newer plays (second bug found this way, fixed).
+- **Shot chart**: ESPN sends `coordinate.x` and `.y` on shooting plays, so the chart is built. The rim position is estimated from data (a 25 ft three listed at (43, 19) sits 25.1 ft from (25, 1.5)).
+- **Tests**: 75 Python tests pass (7 new for the win probability), `tsc` clean, `scripts/check_live_lib.ts` checks the TypeScript win probability against 8 golden cases from Python, plus play ratings and the projection. oxlint reports 5 React-compiler warnings on the new live hooks (refs read during render in `live.ts` and `CombatLog.tsx`, `Date.now` in a helper, setState in effects); they are warnings, not errors, and I did not refactor for them.
+
+### Probe
+- Script `scripts/live_probe.py` and workflow `.github/workflows/probe.yml` (`workflow_dispatch`; inputs `minutes`, `interval_s` (minimum 15), `game_id`, `worker_url`). It calls `/api/probe` on a fixed schedule (no catch-up bursts), logs HTTP status, client latency, staleness, backoff, and the newest play's lag at the Worker, and writes a CSV artifact and a job summary. It reports "200 with fresh data" separately from plain 200, and prints that the criterion is not evaluated if no live game was on the board.
+- **5 minute smoke test: run locally, not on the deployed Worker** (it cannot be deployed yet). The same Worker code under `wrangler dev` on this machine, real ESPN upstream, every 15 s for 5 min: **20 of 20 HTTP 200, 20 of 20 fresh**, 0 stale, no backoff. Client latency p50 2.1 s, p95 2.3 s, which is mostly `wrangler dev` on Windows and says nothing about Cloudflare. 8 upstream requests in 5 min (1.6 a minute), higher than it should have been because the board was refetched every 30 s; that was the eviction bug above, fixed afterwards and not re-timed. **No live game was on the board, so this run says nothing about the 99% criterion.** Do not quote it as a live pass.
+- **The 1 hour live probe is yours to trigger** during a live game (games tip about 7 to 10 pm ET): after the Worker is deployed and `LIVE_WORKER_URL` is set, run `gh workflow run probe.yml -f minutes=60` (optionally `-f game_id=<ESPN id>`), then read the job summary or download the `probe-csv` artifact. **The pass criterion (99% or more HTTP 200) is not claimed until that has run during a live game.** It costs 240 requests to the Worker and about 4 upstream requests a minute at most.
+
+### Win probability evaluation (`public/data/live_eval.json`, README table)
+200 past games from the backtest window, spread evenly across 2026-10-20 to 2026-12-17 (my first sample took the first 200 in order, which covered only four weeks; I caught that from the test dates and redid it). Fetched serially at at most 1 request per second, cached in `.pipeline-cache/live_eval` (not committed), derived per-minute states committed in `pipeline/cache/live_eval_states.json.gz`. 300 requests in all across both runs, all HTTP 200, no 429 or 403. 9 overtime games excluded, 191 used, sigma 2.68 fitted on the first 114, **scored on the last 77**. Overall Brier 0.189 live vs 0.269 pre-game only vs **0.178 with no prior**. By game time: 0.257 (0 to 6 min) falling to 0.073 (42 to 48). The model beats the pre-game number clearly once the game is under way. **It does not beat the same model without the pre-game prior on this sample**, and the pre-game number itself was worse than a coin flip on the test window (0.269; 0.213 on the training games). That is reported on the page and in the README, not hidden. Full limits are in the README.
+
+### Projections
+Heuristic, labeled in the UI, README and `limitations.json`. Not evaluated. Minutes are the last-10 average (the frozen pre-game record has no minutes forecast, and I did not alter frozen records).
+
+### Metrics: what I could and could not record
+- **Requests per hour**: the Worker keeps them (`/api/status`, 72 hours). Local runs only so far: 24 requests in, 4 upstream, 0.80 cache hit rate in the burst test. **No deployed numbers exist.**
+- **Delay from a play to the screen**: ESPN does send a wall-clock `wallclock` on every play, so it is measurable. The page computes it per new play (median and 95th percentile under "Feed health") and the probe logs the Worker's share of it. **Not measured**, because there was no live game after the code existed, and a replayed final game gives meaningless values. Measure it in the first live game after deploy.
+- **Cache hit rate in production**: not measured.
+
+### Lighthouse (mobile, CLI 13.9, simulated throttling, local production build; the start screen is no longer the only page measured)
+| Page | Performance | Accessibility | Best practices | LCP | CLS |
+|---|---|---|---|---|---|
+| Tonight (`/tonight`), first run after fixes | 82 | 100 | 100 | 3.8 s | 0.162 |
+| Tonight, second run | 88 | 100 | 100 | 3.8 s | 0.001 |
+| Arena (replay game), first run | 74 | 100 | 100 | 5.0 s | 0.179 |
+| Arena, second run | 85 | 100 | 100 | 4.4 s | 0.001 |
+Before two fixes: Tonight 65 to 66 and Arena 68 to 72, accessibility 96 and 97, CLS 0.4 to 1.0. The causes were a footer that jumped as content arrived (main now reserves a screen of height) and a logo link with no accessible name on mobile. The LCP is a text block that appears after a data fetch, so the score is bounded by the fetch chain; the first-run CLS 0.16 is the skeleton swapping for cards. **The deployed URL is audited below only if the deploy section says so.**
+
+### Page checks
+- Zero console errors and warnings on all 6 routes at 390 and 1440 px (Playwright, production build), no horizontal overflow. Screenshots in `docs/screenshots/` (`p3-*`), reviewed. Fixes from review: pixel font leaking into tab bodies, clipped pixel borders and a wide tab bar at 390 px, unreadable selected rail button, banner preload warning on deep links.
+- **Failure case on purpose**: the feed was forced to fail (mock returns 429). Stale banners appeared for the board and the game, the last good data stayed, the nav, Tonight and the other pages worked.
+- Not done: keyboard focus order was not audited beyond Lighthouse accessibility 100 (the log is focusable and scrollable by keyboard, the rail and tabs are buttons). Reduced motion: the Arena has no animation of its own. Contrast beyond Lighthouse was not measured.
+
+### Deploy
+See the section at the end of this block once the merge is pushed.
 
 ## Summary
 - **Phase 2 is done**: model fixes (injury scale, clustered bootstrap, calibration), app shell, start screen with audio, the Tonight page, lazy loading, Lighthouse recorded.
@@ -303,4 +354,5 @@ Nothing external. The Cloudflare deploy that was blocked in Phase 0 is working (
 ## Next step
 1. Watch the first real lock runs on the next game evening. Confirm `public/data/lock_runs.json` gets entries, that records have `lock_at` 15 to 125 minutes before tipoff, that they carry `home_win_prob_raw` and a `calibration` block, and record the due-path wall time. Then replace the estimate in the Actions usage table, and check the plan's minute limit under Settings, Billing.
 2. Add a licensed `public/audio/theme.mp3` and record it in `public/audio/LICENSES.md`.
-3. Phase 3 (Worker and The Arena). Not started.
+3. Phase 3 follow-ups: register the workers.dev subdomain, deploy the Worker, run the 1 hour probe in a live game, measure play-to-screen delay and the cache hit rate, then update the README results.
+4. Phase 4 (LightGBM, Oracle's Record, evaluated live projections). Not started.

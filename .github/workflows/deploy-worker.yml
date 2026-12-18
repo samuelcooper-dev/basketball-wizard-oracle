@@ -7,7 +7,7 @@ on:
         description: 'One time only: register this workers.dev account subdomain first (letters, digits, dashes). Leave empty if one exists.'
         default: ''
   push:
-    branches: [master, phase-3]
+    branches: [master]
     paths: ['worker/**', '.github/workflows/deploy-worker.yml']
 
 concurrency:

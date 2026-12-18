@@ -71,3 +71,14 @@ export interface Accuracy {
 }
 export const getAccuracy = () => fetchJson<Accuracy>('accuracy.json')
 export const MIN_CLAIM = 100
+
+export interface LiveEvalBucket { label: string; elapsed_from: number; elapsed_to: number; brier_live: number; brier_pregame_only: number; brier_score_only: number; live_minus_pregame: number; ci95: [number, number] }
+export interface LiveEval {
+  generated_at: string; sigma_per_sqrt_min: number; model: string
+  sample: { games_with_data: number; games_used: number; train_games: number; test_games: number; overtime_games_excluded: number; test_dates: [string, string] | null }
+  fetch: { requests: number; seconds: number; max_rate_per_s: number }
+  test: { n_games: number; buckets: LiveEvalBucket[]; checkpoints: { label: string; brier_live: number; brier_pregame_only: number }[]; overall: { brier_live: number; brier_pregame_only: number; brier_score_only: number } }
+  golden: { margin: number; minutes_left: number; p_pre: number; p: number }[]
+  limitations: string[]
+}
+export const getLiveEval = () => fetchJson<LiveEval>('live_eval.json')
