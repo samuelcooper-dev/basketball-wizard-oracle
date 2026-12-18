@@ -1,12 +1,23 @@
-import { Button } from '@/components/ui/8bit/button'
+import { lazy, Suspense, useState } from 'react'
+import Shell from '@/components/Shell'
+import StartScreen from '@/components/StartScreen'
+import { Skeleton } from '@/components/ui/8bit/skeleton'
+import { ROUTES, usePath } from '@/lib/router'
+import { readStore } from '@/lib/store'
+
+const Tonight = lazy(() => import('@/pages/Tonight'))
+const ComingSoon = lazy(() => import('@/pages/ComingSoon'))
 
 export default function App() {
+  const [entered, setEntered] = useState(readStore('session', 'bwo.entered') === '1')
+  const path = usePath()
+  if (!entered) return <StartScreen onEnter={() => setEntered(true)} />
+  const route = ROUTES.find((r) => r.path === path)
   return (
-    <main className="flex min-h-screen flex-col items-center justify-center gap-6 p-6 text-center">
-      <img src="/brand/wizard.png" alt="Basketball Wizard dunking" className="w-40 max-w-full" />
-      <h1 className="text-2xl">Basketball Wizard: The Oracle</h1>
-      <p className="text-muted-foreground">The Oracle is waking. Prophecies arrive soon.</p>
-      <Button type="button">Enter</Button>
-    </main>
+    <Shell>
+      <Suspense fallback={<Skeleton className="h-40 w-full" />}>
+        {path === '/' ? <Tonight /> : <ComingSoon title={route?.label ?? 'Lost page'} />}
+      </Suspense>
+    </Shell>
   )
 }
