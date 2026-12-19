@@ -1,0 +1,1 @@
+{"note":"One entry per lock run that froze at least one game. Times are real clock times.","runs":[{"lock_at":"2026-12-19T22:27:51Z","games":["401910145","401910146"],"minutes_to_tipoff":[32.1,92.2],"injury_snapshot_ok":true,"injuries_listed":117,"games_made":2,"models_added_to_stored":0,"predict_seconds":10.5,"runtime_s":10.8}]}
